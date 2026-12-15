@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+
+# ---------- delhi-bus-lakehouse: project rules ----------
+# Data never goes into Git (size + licence)
+data/
+*.zip
+*.pb
+*.parquet
+
+# Secrets: real values live only in .env on each machine
+.env
+
+# Editor / notebook leftovers
+.ipynb_checkpoints/
+.vscode/
