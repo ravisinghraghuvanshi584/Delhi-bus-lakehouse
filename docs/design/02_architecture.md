@@ -92,7 +92,7 @@ flowchart LR
 | 7 | Displayed | Dashboard reads gold | on refresh | – |
 
 Silver meets the ≤ 90-minute freshness target (M2). Gold meets the planners' daily need (document 01, §2).
-Hourly predictions need fresher stop arrivals than the nightly gold build provides; see AQ-01.
+Hourly predictions use provisional stop arrivals computed hourly (see §4 and AQ-01).
 
 ### 3.2 Static timetable
 A daily fetcher downloads the GTFS ZIP and compares its hash with the last version. Only a changed ZIP
@@ -132,4 +132,4 @@ the previous service day's data is complete only after ~06:00.
 
 | ID | Question | Why it matters | Status |
 |---|---|---|---|
-| AQ-01 | Hourly predictions need current delays, but gold stop arrivals are built nightly. Should stop-arrival detection run hourly for recent hours, with only the reliability marts nightly? | FR-34 cannot be met if current delays are a day old | Open: decide in 4 |
+| AQ-01 | Hourly predictions need current delays, but gold stop arrivals are built nightly. How do predictions get fresh delays? | FR-34 cannot be met if current delays are a day old | Resolved: provisional stop arrivals hourly (last 3 h), final recompute nightly replaces them (4) |
