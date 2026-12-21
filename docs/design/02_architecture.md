@@ -124,6 +124,18 @@ the previous service day's data is complete only after ~06:00.
 
 ## 5. Failure handling
 
+| Failure | Detection | Impact | Recovery |
+|---|---|---|---|
+| Delhi API down or returning errors | Poller retries and logs every attempt; alert when no new raw file for 15 min (FR-42) | **Permanent gap**: a live feed cannot be re-requested later | None possible for the gap; it is visible in M1 and lowers arrival detection for that period |
+| Feed returns malformed or empty data | Parse errors flagged in bronze; quarantine-rate alert (M5) | Bad rows excluded from silver | Fix the parser if the format changed, then reprocess from raw |
+| Poller (Lambda) fails or misses runs | Gaps in the poll log; feed-completeness drop (M1) | Same as an API gap | Fix and redeploy; gaps during the outage are permanent |
+| Bridge fails (GitHub Actions down, expired Databricks token) | Alert when the volume receives no new files for 2 h | Processing pauses; **no data lost** while files remain in S3 (14 days) | Fix the cause, then run the workflow manually for the missed hours |
+| Databricks job fails or quota exhausted | Job retries; failure alert (FR-40) | Silver and gold fall behind | The next run catches up automatically (Auto Loader processes all pending files); nightly work is re-run for its run_date (FR-41) |
+| Bad code deployed (logic bug) | DQ checks and sanity checks (e.g. median delay in hours, A-06) | Wrong numbers in silver and gold | Revert the commit, restore tables with Delta time travel if needed, then backfill affected dates from raw |
+| New timetable published | Daily hash check | None: a new version is added | SCD2: each service date joins to the version valid on that date |
+| Databricks workspace deleted (e.g. long inactivity) | — | **Raw archive lost**: after 14 days the volume is the only copy | Accepted risk; mitigation: monthly export of compressed raw files to personal storage |
+| AWS Free plan ends (6 months) | Known date | Ingestion stops | Planned: the project's data collection fits within the window (C-02) |
+
 ## 6. Security
 
 ## 7. Alternatives considered
