@@ -60,9 +60,67 @@ flowchart LR
 
 ## 2. Components
 
+| Component | Responsibility | Technology | Why it exists |
+|---|---|---|---|
+| Position poller | Fetch the vehicle-positions feed every 60 s, retry failures, write each snapshot unchanged plus a poll log entry | AWS Lambda (Python) on an EventBridge schedule | Databricks Free Edition cannot call external APIs (C-03); Lambda requests are always free (C-01). FR-01, FR-02 |
+| Timetable and weather fetchers | Check daily for a new GTFS ZIP (by hash); fetch hourly weather | AWS Lambda (Python) | FR-03, FR-04; same reason as above |
+| Raw buffer | Hold raw files until they are copied into Databricks | Amazon S3, 14-day lifecycle rule | Lambda needs a landing place; Databricks cannot receive files directly (C-03). NFR-04 |
+| Bridge | Copy new raw files hourly from S3 into Databricks volumes, re-copying the last 3 hours to catch late files | GitHub Actions + Databricks CLI | Free Edition cannot read S3 (C-03); free on a public repo (C-01) |
+| Raw archive | Permanent, immutable copy of every source file | Unity Catalog volumes (`transit.raw.*`) | Enables full recomputation of any date (FR-10, FR-11, NFR-05) |
+| Bronze layer | Parse raw files into tables, 1:1 with raw, with source-file and ingestion-time metadata | Auto Loader + PySpark → Delta | Replayable parsing, separate from cleaning (FR-05) |
+| Reference layer | Keep every timetable version with its validity dates | PySpark + Delta MERGE (SCD Type 2) | Join each service date to the timetable valid then (FR-13) |
+| Silver layer | Deduplicate, type, validate; quarantine invalid rows with a reason | PySpark Structured Streaming (availableNow) → Delta | FR-20 to FR-23 |
+| Gold layer | Stop arrivals and delays; reliability marts (on-time %, bunching, segment delay) | PySpark + SQL → Delta | FR-24 to FR-33; answers business questions 1–5 |
+| ML layer | Build features, train and register the model, score in batch, monitor accuracy | Spark MLlib, MLflow, Unity Catalog model registry | FR-34, M7 |
+| Orchestration | Schedule jobs, manage dependencies, retry failures, send alerts | Databricks Lakeflow Jobs | FR-40 to FR-42; quota-friendly schedules (C-04) |
+| Observability | Record data-quality results and run logs; pipeline-health dashboard | Delta tables in `transit.ops` + Databricks SQL dashboard | FR-43, FR-44 |
+| Source control and CI | Version all code, SQL and docs; changes via pull requests | GitHub | NFR-10 |
+| Secrets | Store API keys and tokens outside code | `.env` (local), AWS SSM Parameter Store, GitHub secrets, Databricks secret scopes | NFR-07 |
+
 ## 3. Data flows
 
+### 3.1 Bus position: from API to dashboard (latency budget)
+
+| # | Stage | Component | Time spent | Cumulative (worst case) |
+|---|---|---|---|---|
+| 1 | Published | Delhi GTFS-Realtime API | – | 0 |
+| 2 | Fetched and saved as a raw file | Position poller → S3 `raw/` | ≤ 1 min (polls every 60 s) | ~1 min |
+| 3 | Waiting for the bridge | S3 | ≤ 60 min (bridge runs hourly) | ~61 min |
+| 4 | Copied into Databricks | Bridge → `transit.raw.landing` volume | ~1–2 min | ~63 min |
+| 5 | Parsed and cleaned | Hourly job: bronze → silver | ~10–20 min | **~80–90 min (silver, M2)** |
+| 6 | Arrivals and reliability marts built | Nightly job → gold | until the nightly run | **≤ ~24 h (gold)** |
+| 7 | Displayed | Dashboard reads gold | on refresh | – |
+
+Silver meets the ≤ 90-minute freshness target (M2). Gold meets the planners' daily need (document 01, §2).
+Hourly predictions need fresher stop arrivals than the nightly gold build provides; see AQ-01.
+
+### 3.2 Static timetable
+A daily fetcher downloads the GTFS ZIP and compares its hash with the last version. Only a changed ZIP
+is written to S3, copied by the bridge into the `transit.raw.gtfs_static` volume, validated (required
+files present, junk entries ignored) and loaded as a new version into the reference layer (SCD Type 2).
+
+### 3.3 Weather
+An hourly fetcher stores the Open-Meteo response for Delhi as a raw JSON file. It follows the same path
+(S3 → bridge → volume → bronze → silver) and is joined to stop arrivals by hour in gold.
+
 ## 4. Schedules and orchestration
+
+All Databricks schedules use the Asia/Kolkata time zone. Each job has max concurrent runs = 1,
+so a slow run never overlaps the next. Every task retries up to 3 times before the job fails and alerts (FR-40).
+
+| Job | Runs | Tasks (in order) | Why this schedule |
+|---|---|---|---|
+| Position poller (AWS) | Every 1 min | Fetch → save raw file → write poll log | FR-01 |
+| Weather fetcher (AWS) | Hourly at :05 | Fetch Delhi weather → save raw file | FR-04 |
+| Timetable fetcher (AWS) | Daily at 05:00 | Download GTFS ZIP → compare hash → save only if changed | FR-03 |
+| Bridge (GitHub Actions) | Hourly at :07 | Copy the last 3 hours of raw files from S3 to volumes | C-03; re-copying 3 hours catches late files |
+| hourly_pipeline (Databricks) | Hourly at :20 | bronze → silver → provisional stop arrivals (last 3 h) → score predictions → hourly DQ checks | Fresh current delays for hourly predictions (resolves AQ-01) |
+| nightly_pipeline (Databricks) | Daily at 06:30 | refresh timetable version (if new) → final stop arrivals for the previous service date (replace provisional) → gold marts → compare yesterday's predictions with actuals → daily DQ checks → table maintenance | Runs after the service day has fully ended (see below) |
+| weekly_retrain (Databricks) | Sundays at 07:30 | build features → train → evaluate vs champion → register if better | M7; promotes only better models |
+
+**Why the nightly run starts at 06:30, not midnight:** GTFS service days run past midnight, with the
+latest stop times at 28:xx (~04:xx next morning). Adding the bridge and hourly processing (~90 min, §3.1),
+the previous service day's data is complete only after ~06:00.
 
 ## 5. Failure handling
 
@@ -71,3 +129,7 @@ flowchart LR
 ## 7. Alternatives considered
 
 ## 8. Open questions
+
+| ID | Question | Why it matters | Status |
+|---|---|---|---|
+| AQ-01 | Hourly predictions need current delays, but gold stop arrivals are built nightly. Should stop-arrival detection run hourly for recent hours, with only the reliability marts nightly? | FR-34 cannot be met if current delays are a day old | Open: decide in 4 |
