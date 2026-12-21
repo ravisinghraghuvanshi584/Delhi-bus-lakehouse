@@ -161,6 +161,16 @@ the previous service day's data is complete only after ~06:00.
 
 ## 7. Alternatives considered
 
+| # | Decision | Chosen | Alternatives considered | Why chosen | ADR |
+|---|---|---|---|---|---|
+| D1 | Processing engine | PySpark on Databricks for all data processing | pandas, Polars or DuckDB on a laptop | Live data grows to ~200 M rows in 2 months; needs incremental processing, atomic Delta writes and scheduled jobs. Single-machine tools would be faster for one day of data but offer none of these | ADR-0001 |
+| D2 | Platform tier | Databricks Free Edition + S3 + hourly bridge | Paid Databricks workspace reading S3 directly with Auto Loader | USD 0 budget (C-01). The bridge exists only because Free Edition cannot read S3 (C-03) | ADR-0002 |
+| D3 | Where ingestion runs | AWS Lambda on a 1-minute schedule | GitHub Actions cron; always-on VM; Databricks job | Actions schedules run at most every 5 minutes and can be delayed; a VM costs money; Databricks cannot call external APIs (C-03). Lambda is always free at this volume | ADR-0003 |
+| D4 | Processing mode | Structured Streaming with the `availableNow` trigger, run on a schedule | Continuously running stream; plain batch jobs | Keeps streaming's guarantees (each file processed exactly once via checkpoints) at batch cost; a continuous stream would exhaust the daily compute quota (C-04) | ADR-0004 |
+| D5 | Stop-arrival computation | Provisional hourly (last 3 h) + final nightly recompute | Nightly only; hourly only | Nightly only makes predictions a day stale (AQ-01); hourly only would freeze incomplete data. Provisional + final gives freshness and completeness | ADR-0005 |
+| D6 | Model serving | Hourly batch scoring into a Delta table | Real-time model-serving endpoint | Data arrives hourly, so an endpoint adds complexity without fresher answers; Free Edition limits serving endpoints | ADR-0006 |
+| D7 | Bridge authentication to AWS | OIDC: short-lived credentials per run | Long-lived AWS access keys stored as GitHub secrets | Nothing long-lived to leak; recommended by AWS and GitHub; free | ADR-0007 |
+
 ## 8. Open questions
 
 | ID | Question | Why it matters | Status |
