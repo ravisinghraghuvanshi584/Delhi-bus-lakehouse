@@ -138,6 +138,27 @@ the previous service day's data is complete only after ~06:00.
 
 ## 6. Security
 
+### 6.1 Secrets: where each one lives
+| Secret | Used by | Stored in | Never in |
+|---|---|---|---|
+| Delhi API key | Position poller | AWS SSM Parameter Store (SecureString); `.env` for local development | Code, Git, logs |
+| Databricks access token | Bridge | GitHub Actions secret, with an expiry date and a renewal reminder | Code, Git |
+| AWS access for the bridge | Bridge | No stored keys: GitHub Actions assumes an AWS role via OIDC (short-lived credentials) | Anywhere |
+
+### 6.2 Least privilege (NFR-08)
+| Identity | Allowed | Nothing else |
+|---|---|---|
+| Poller's IAM role | Write to `raw/` in the bucket; read its one SSM parameter | No read, no delete |
+| Bridge's IAM role | List and read `raw/` | No write, no delete |
+| Databricks GitHub credential | Selected repositories only | No access to other repositories |
+| Developer laptops | One SSH key per machine | Keys never copied between machines |
+
+### 6.3 Data protection
+- The S3 bucket is private, with public access blocked and default encryption at rest.
+- The data contains vehicle positions and timetables only: no personal data.
+- Delhi data stays out of the public repository (licence, NFR-11).
+- Revocation plan: if a laptop or token is lost, revoke that machine's SSH key and that token only.
+
 ## 7. Alternatives considered
 
 ## 8. Open questions
