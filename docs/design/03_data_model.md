@@ -72,6 +72,56 @@ Every object lives in catalog `transit`. The grain states what exactly one row r
 
 ## 2. Keys and relationships
 
+Keys are natural (built from source data) and deterministic, so re-running any date produces the same keys and
+idempotent MERGE writes never duplicate rows (FR-41). Primary keys are declared in Unity Catalog for documentation;
+Databricks does not enforce them, so uniqueness is enforced by data-quality checks (document 05).
+
+`feed_version_id` is a short hash of the timetable ZIP. It identifies a timetable version even if the operator's own
+`feed_version` label is not updated (A-04).
+
+### 2.1 Primary keys
+| Table | Primary key | Note |
+|---|---|---|
+| `bronze.vehicle_positions` | `source_file`, `entity_index` | Technical key: duplicates across snapshots are kept by design |
+| `bronze.poll_log` | `poll_started_at` | One row per poll attempt |
+| `bronze.weather_hourly` | `source_file`, `weather_hour` | |
+| `ref.feed_versions` | `feed_version_id` | |
+| `ref.routes` | `feed_version_id`, `route_id` | Same pattern for every ref table: version + natural key |
+| `ref.trips` | `feed_version_id`, `trip_id` | |
+| `ref.stops` | `feed_version_id`, `stop_id` | |
+| `ref.stop_times` | `feed_version_id`, `trip_id`, `stop_sequence` | |
+| `ref.shapes` | `feed_version_id`, `shape_id`, `shape_pt_sequence` | |
+| `ref.service_days` | `feed_version_id`, `service_id`, `service_date` | |
+| `ref.holidays` | `holiday_date` | |
+| `silver.vehicle_positions` | `vehicle_id`, `vehicle_ts` | Deduplication key (FR-20) |
+| `silver.vehicle_positions_quarantine` | `source_file`, `entity_index`, `reject_reason` | |
+| `silver.weather_hourly` | `weather_hour` | |
+| `gold.fact_stop_arrival` | `trip_id`, `service_date`, `stop_sequence` | A trip run = trip_id + service_date |
+| `gold.fact_bunching_event` | `route_id`, `stop_id`, `service_date`, `leader_trip_id`, `follower_trip_id` | |
+| `gold.dim_route` | `feed_version_id`, `route_id` | |
+| `gold.dim_stop` | `feed_version_id`, `stop_id` | |
+| `gold.dim_date_hour` | `date_hour` | |
+| `gold.mart_route_otp_daily` | `route_id`, `service_date`, `hour_of_day` | |
+| `gold.mart_segment_delay_daily` | `route_id`, `from_stop_sequence`, `service_date` | Segment = consecutive stops |
+| `gold.delay_predictions` | `scored_at`, `trip_id`, `service_date`, `stop_sequence` | Several scoring runs per stop |
+| `ml.features_stop_delay` | `trip_id`, `service_date`, `stop_sequence` | Same grain as the fact it is built from |
+| `ops.dq_results` | `run_id`, `check_name` | |
+| `ops.pipeline_runs` | `run_id`, `task_name` | |
+| `ops.model_metrics` | `model_version`, `eval_date` | |
+
+### 2.2 Gold relationships (star schema)
+Facts store `feed_version_id`, so each row joins to the dimension version that was valid on its service date (SCD2).
+
+```mermaid
+erDiagram
+  DIM_ROUTE ||--o{ FACT_STOP_ARRIVAL : "feed_version_id, route_id"
+  DIM_STOP ||--o{ FACT_STOP_ARRIVAL : "feed_version_id, stop_id"
+  DIM_DATE_HOUR ||--o{ FACT_STOP_ARRIVAL : "date_hour"
+  DIM_ROUTE ||--o{ FACT_BUNCHING_EVENT : "feed_version_id, route_id"
+  DIM_STOP ||--o{ FACT_BUNCHING_EVENT : "feed_version_id, stop_id"
+  FACT_STOP_ARRIVAL ||--o{ DELAY_PREDICTIONS : "trip_id, service_date, stop_sequence"
+```
+
 ## 3. Column definitions
 
 ## 4. Partitioning and clustering
