@@ -270,3 +270,11 @@ Clustered tables are maintained with `OPTIMIZE` in the nightly job.
 | `ref.*`, `gold.dim_*`, `ops.*` | none | Small tables: thousands to a few million rows |
 
 ## 5. Open questions
+
+| ID | Question | Affects | How it will be resolved |
+|---|---|---|---|
+| DM-01 | Which GTFS-Realtime fields does the Delhi feed actually fill (trip_id, route_id, start_date, speed, bearing)? | Bronze and silver columns (3.1, 3.2) | Live-feed discovery (OQ-01 to OQ-05) |
+| DM-02 | Do live route_ids and trip_ids use the same values as `ref.routes` and `ref.trips`? | Trip matching, `match_method` | Live-feed discovery (OQ-01) |
+| DM-03 | Is `vehicle_id` stable across days (one physical bus = one ID)? | Vehicle-level analysis, future block inference | Compare vehicle IDs across days |
+| DM-04 | Are a 75 m arrival radius and H3 resolution 10 suitable for stops as close as ~30 s apart? | `fact_stop_arrival` accuracy (M4) | Tune during the build, using the arrival detection rate |
+| DM-05 | Does liquid clustering plus nightly OPTIMIZE fit the Free Edition daily compute quota? | Section 4 | Measure in the first weeks of running |
