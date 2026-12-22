@@ -187,6 +187,70 @@ Columns starting with `_` are pipeline metadata (lineage).
 | `status` | STRING | No | `provisional` or `final` (ADR-0005) |
 | `_computed_at` | TIMESTAMP | No | When the row was computed |
 
+### 3.4 `bronze.poll_log`
+| Column | Type | Null? | Description |
+|---|---|---|---|
+| `poll_started_at` | TIMESTAMP | No | When the poll began |
+| `attempt` | INT | No | Retry attempt number (1 = first try) |
+| `http_status` | INT | Yes | Null when no response was received |
+| `success` | BOOLEAN | No | A valid snapshot was saved |
+| `entity_count` | INT | Yes | Vehicles in the snapshot |
+| `response_ms` | INT | Yes | Response time |
+| `raw_file` | STRING | Yes | S3 key of the saved snapshot |
+
+### 3.5 Reference tables (`ref.*`)
+All `ref` tables keep the GTFS source columns (IDs as STRING) plus `feed_version_id`. Additions:
+
+| Table | Added / derived columns |
+|---|---|
+| `ref.feed_versions` | `feed_version_id` (first 12 characters of the ZIP's SHA-256), `operator_feed_version` (e.g. `v32`), `file_sha256`, `source_file`, `valid_from` (DATE), `valid_to` (DATE, null = current), `loaded_at` |
+| `ref.routes` | `direction` (`UP` / `DOWN` / null, FR-22), `is_stl` (BOOLEAN) |
+| `ref.trips` | `trip_type` (`FULL` / `SHORT`), `start_secs` (INT), parsed from `trip_id` |
+| `ref.stop_times` | `arrival_secs`, `departure_secs` (INT, seconds since service-day start, FR-21) |
+| `ref.stops` | `latitude`, `longitude` (DOUBLE), `h3_cell` (BIGINT, resolution 10) |
+| `ref.service_days` | `service_id`, `service_date` (DATE): calendar and calendar_dates expanded to one row per active date |
+| `ref.holidays` | `holiday_date` (DATE), `holiday_name` (STRING) |
+
+### 3.6 `silver.vehicle_positions_quarantine`
+All bronze columns, plus:
+| Column | Type | Null? | Description |
+|---|---|---|---|
+| `reject_reason` | STRING | No | `PARSE_ERROR`, `NULL_VEHICLE_ID`, `NULL_POSITION`, `OUT_OF_BOUNDS`, `STALE_OVER_600S` |
+| `_rejected_at` | TIMESTAMP | No | When the row was quarantined |
+
+### 3.7 `silver.weather_hourly`
+| Column | Type | Null? | Description |
+|---|---|---|---|
+| `weather_hour` | TIMESTAMP | No | Start of the hour |
+| `temperature_c` | DOUBLE | Yes | |
+| `precipitation_mm` | DOUBLE | Yes | |
+| `is_rain` | BOOLEAN | Yes | `precipitation_mm ≥ 0.5` |
+| `wind_kmh` | DOUBLE | Yes | |
+
+### 3.8 Gold dimensions
+| Table | Columns |
+|---|---|
+| `gold.dim_route` | `feed_version_id`, `route_id`, `route_short_name`, `route_desc`, `agency_id`, `direction`, `is_stl` |
+| `gold.dim_stop` | `feed_version_id`, `stop_id`, `stop_code`, `stop_name`, `latitude`, `longitude` |
+| `gold.dim_date_hour` | `date_hour` (TIMESTAMP), `date`, `hour_of_day`, `day_of_week`, `is_weekend`, `is_holiday`, `holiday_name`, `precipitation_mm`, `is_rain` |
+
+### 3.9 Gold facts and marts
+| Table | Columns |
+|---|---|
+| `gold.fact_bunching_event` | `route_id`, `stop_id`, `service_date`, `feed_version_id`, `leader_trip_id`, `follower_trip_id`, `leader_arrival_ts`, `follower_arrival_ts`, `headway_s` (INT) |
+| `gold.mart_route_otp_daily` | `route_id`, `service_date`, `hour_of_day`, `stops_planned`, `stops_detected`, `on_time_count` (INT), `on_time_pct` (DOUBLE, = on_time_count ÷ stops_detected), `median_delay_s`, `p90_delay_s` |
+| `gold.mart_segment_delay_daily` | `route_id`, `service_date`, `from_stop_sequence`, `from_stop_id`, `to_stop_id`, `trips_measured` (INT), `median_delay_added_s`, `avg_delay_added_s` |
+| `gold.delay_predictions` | `scored_at`, `trip_id`, `service_date`, `stop_sequence`, `model_version`, `current_delay_s`, `stops_ahead`, `predicted_delay_s` |
+
+Feature columns of `ml.features_stop_delay` are defined in document 06 (ML design).
+
+### 3.10 Operations tables
+| Table | Columns |
+|---|---|
+| `ops.dq_results` | `run_id`, `check_name`, `table_name`, `severity` (`WARN` / `FAIL`), `metric_value`, `threshold`, `passed` (BOOLEAN), `checked_at` |
+| `ops.pipeline_runs` | `run_id`, `job_name`, `task_name`, `run_date`, `status`, `rows_in`, `rows_out`, `rows_quarantined`, `started_at`, `ended_at`, `error_message` |
+| `ops.model_metrics` | `model_version`, `eval_date`, `n_predictions`, `mae_s`, `baseline_mae_s`, `improvement_pct` |
+
 ## 4. Partitioning and clustering
 
 ## 5. Open questions
