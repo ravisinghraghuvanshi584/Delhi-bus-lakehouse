@@ -30,7 +30,7 @@ for timetable lookups. No layer skips a level: gold never reads bronze or raw di
 |---|---|---|
 | Catalog / schemas | Project catalog; one schema per layer | `transit`, `transit.silver` |
 | Source-level tables (bronze, silver, ref) | snake_case, named after the source entity, plural | `vehicle_positions`, `stop_times` |
-| Gold tables | `fact_` (events), `dim_` (descriptions), `mart_<subject>_<grain>` (aggregates), singular | `fact_stop_arrival`, `dim_stop`, `mart_route_otp_daily` |
+| Gold tables | `fact_` (events), `dim_` (descriptions), `mart_<subject>_<grain>` (aggregates), singular | `fact_stop_arrival`, `dim_stop`, `mart_route_otp_daily` 
 | Columns | snake_case, lowercase | `route_id`, `service_date` |
 | Metadata columns | Leading underscore | `_ingested_at`, `_source_file` |
 | Reason and status codes | UPPER_SNAKE_CASE or fixed lowercase words, from a documented list | `OUT_OF_BOUNDS`, `provisional` |
@@ -54,3 +54,30 @@ for timetable lookups. No layer skips a level: gold never reads bronze or raw di
 | Jobs / tasks | snake_case; tasks as verb + object | `hourly_pipeline`, `build_silver_positions` |
 | Branches | `feature/`, `fix/`, `docs/`, `chore/` + short description | `feature/bronze-vehicle-positions` |
 | Commits | Conventional Commits | `feat(bronze): parse vehicle positions` |
+
+
+## 3. Code conventions
+
+1. **Logic lives in modules; notebooks stay thin.** Reusable functions (time parsing, direction parsing, geo, decoding)
+   live in `src/transit/*.py` and are unit-tested with pytest. Notebooks only orchestrate: read → call functions → write.
+2. **No hardcoded values.** Catalog name, paths and thresholds come from job parameters or a config file,
+   never from literals inside notebooks.
+3. **Every job takes `run_date` as a parameter** and is idempotent for that date (FR-41).
+4. **Explicit schemas** for every source read; no schema inference in production code.
+5. **Use built-in Spark functions.** No `collect()` or `toPandas()` on large data; no Python UDFs where a built-in
+   function exists. Exception: protobuf decoding via `mapInPandas` (ADR-0001).
+6. **Style:** formatted and linted with Ruff; type hints and a one-line docstring on every function.
+7. **Observability:** each task writes row counts (in, out, quarantined) to `ops.pipeline_runs`.
+8. **Secrets never in code** (NFR-07).
+9. **Discovery findings become tests:** e.g. `24:00:00`, `DWON`, `__MACOSX` entries, null `trip_id`.
+
+## 4. Environments
+
+Databricks Free Edition provides one workspace, so environments are separated by catalog:
+
+| Environment | Catalog | Used by | Rules |
+|---|---|---|---|
+| Development | `transit_dev` | Feature branches, experiments | Can be dropped and rebuilt at any time; small samples of data |
+| Production | `transit` | Scheduled jobs, running code from `main` only | Changed only through merged pull requests |
+
+The catalog name is a job parameter, so the same code runs in both environments unchanged.
