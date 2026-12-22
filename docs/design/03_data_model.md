@@ -253,4 +253,20 @@ Feature columns of `ml.features_stop_delay` are defined in document 06 (ML desig
 
 ## 4. Partitioning and clustering
 
+Large tables use Delta liquid clustering (`CLUSTER BY`) on the columns most queries filter on, so the engine reads
+only the relevant files (data skipping). No table uses Hive-style partitioning: daily volumes (hundreds of MB) are too
+small for it and would create many small files. Small tables (ref, dimensions, ops) are not clustered.
+Clustered tables are maintained with `OPTIMIZE` in the nightly job.
+
+| Table | Cluster by | Why |
+|---|---|---|
+| `bronze.vehicle_positions` | `_ingested_at` date | Incremental reads and re-processing by ingestion time |
+| `silver.vehicle_positions` | `event_date`, `trip_id` | Hourly/nightly jobs read one date; stop matching reads one trip at a time |
+| `silver.vehicle_positions_quarantine` | none | Small by design (target ≤ 2% of rows) |
+| `gold.fact_stop_arrival` | `service_date`, `route_id` | Nightly replace by service date; dashboards filter by route and date |
+| `gold.fact_bunching_event` | `service_date` | Filtered by date range |
+| `gold.mart_*` | `service_date` | Dashboards filter by date range |
+| `gold.delay_predictions` | `service_date`, `scored_at` | Accuracy checks compare one service date at a time |
+| `ref.*`, `gold.dim_*`, `ops.*` | none | Small tables: thousands to a few million rows |
+
 ## 5. Open questions
