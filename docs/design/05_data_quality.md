@@ -69,3 +69,26 @@
 |---|---|---|---|---|---|---|
 | DQ-40 | `gold.delay_predictions` | Predictions with null `predicted_delay_s` | Validity | FAIL | 0 | FR-34 |
 | DQ-41 | `ops.model_metrics` | Model MAE vs baseline MAE | Sanity | WARN | ≥ 15% better | M7 |
+
+
+## 3. Alerting and response
+
+Alerts fire where the problem can be seen first. Feed gaps are detected in AWS, because the poll log reaches
+Databricks only after the hourly bridge (document 02, §3.1).
+
+| Alert | Raised by | Channel | First response |
+|---|---|---|---|
+| No new raw file for 15 min (FR-42) | AWS CloudWatch alarm on poller errors / missing S3 writes | Email | Check the Delhi API, then the Lambda logs. The gap is permanent; note it |
+| Bridge run failed | GitHub Actions | Email (workflow failure notification) | Check the Databricks token and the workflow log; re-run manually for missed hours |
+| Databricks job or task failed | Lakeflow Jobs | Email (job notification) | Read the failed task's error; fix; re-run for the same `run_date` |
+| Any FAIL check | Task stops (write-audit-publish) | Email (job failure) | Look up the check ID in §2 and `ops.dq_results`; fix; re-run |
+| WARN check (e.g. DQ-04, DQ-21, DQ-34) | Databricks SQL alert on `ops.dq_results` | Email, daily summary | Investigate trends; tune thresholds if the warning is a false alarm |
+
+WARN alerts are sent as a daily summary rather than immediately, to avoid alert fatigue.
+
+## 4. Open questions
+
+| ID | Question | Resolution |
+|---|---|---|
+| DQQ-01 | Are the thresholds (DQ-04 ±50%, DQ-23 120 s, DQ-32 −10 to +60 min) realistic for Delhi's feed? | Calibrate after the first 2 weeks of running |
+| DQQ-02 | Does the CloudWatch alarm fit within AWS's always-free allowance? | Verify during the build |
