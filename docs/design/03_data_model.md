@@ -124,6 +124,69 @@ erDiagram
 
 ## 3. Column definitions
 
+Types are Spark SQL types. TIMESTAMP values are stored as instants (UTC) and displayed in Asia/Kolkata.
+Columns starting with `_` are pipeline metadata (lineage).
+
+> **Provisional:** 3.1 (bronze) and 3.2 (silver) follow the GTFS-Realtime standard and will be confirmed
+> against the real Delhi feed in live-feed discovery (OQ-01 to OQ-05). 3.3 (gold) is derived from the
+> business questions in document 01 and is expected to be stable. Changes are made through pull requests.
+
+### 3.1 `bronze.vehicle_positions`: as received, source types kept
+| Column | Type | Null? | Description / source |
+|---|---|---|---|
+| `source_file` | STRING | No | Path of the raw `.pb` file |
+| `entity_index` | INT | No | Position of the entity within the snapshot |
+| `feed_ts` | BIGINT | Yes | `header.timestamp`: when the snapshot was generated (epoch seconds, UTC) |
+| `entity_id` | STRING | Yes | `entity.id` |
+| `vehicle_id` | STRING | Yes | `vehicle.vehicle.id` |
+| `vehicle_label` | STRING | Yes | `vehicle.vehicle.label` (e.g. registration) |
+| `trip_id` | STRING | Yes | `vehicle.trip.trip_id` |
+| `route_id` | STRING | Yes | `vehicle.trip.route_id` |
+| `trip_start_date` | STRING | Yes | `vehicle.trip.start_date`, as sent (YYYYMMDD) |
+| `latitude`, `longitude` | DOUBLE | Yes | `vehicle.position` |
+| `speed_mps` | DOUBLE | Yes | `vehicle.position.speed` (metres per second) |
+| `bearing` | DOUBLE | Yes | `vehicle.position.bearing` (degrees) |
+| `vehicle_ts` | BIGINT | Yes | `vehicle.timestamp`: when this bus last reported (epoch seconds, UTC) |
+| `parse_error` | BOOLEAN | No | True when the file could not be decoded (other columns empty) |
+| `_ingested_at` | TIMESTAMP | No | When the row was written to bronze |
+
+### 3.2 `silver.vehicle_positions`: cleaned, typed, one row per unique GPS report
+| Column | Type | Null? | Description / source |
+|---|---|---|---|
+| `vehicle_id` | STRING | No | From bronze |
+| `vehicle_ts` | TIMESTAMP | No | From bronze `vehicle_ts`; falls back to `feed_ts` when missing |
+| `ts_source` | STRING | No | `vehicle` or `feed`: which timestamp was used |
+| `feed_ts` | TIMESTAMP | No | Snapshot time |
+| `staleness_s` | INT | No | `feed_ts − vehicle_ts` in seconds (A-06 sanity check) |
+| `trip_id`, `route_id` | STRING | Yes | Null when the feed did not provide them |
+| `trip_start_date` | DATE | Yes | Parsed from bronze; the service date when present |
+| `latitude`, `longitude` | DOUBLE | No | Validated: within the stops' bounding box plus margin |
+| `speed_mps`, `bearing` | DOUBLE | Yes | |
+| `h3_cell` | BIGINT | No | H3 index (resolution 10) of the position, for the stop join |
+| `event_date` | DATE | No | `vehicle_ts` date in Asia/Kolkata; used for clustering |
+| `_source_file` | STRING | No | Lineage back to the raw file |
+| `_processed_at` | TIMESTAMP | No | When the row was written to silver |
+
+### 3.3 `gold.fact_stop_arrival`: one trip run at one stop
+| Column | Type | Null? | Description / source |
+|---|---|---|---|
+| `trip_id` | STRING | No | Key |
+| `service_date` | DATE | No | Key: the service day the trip run belongs to |
+| `stop_sequence` | INT | No | Key: from `ref.stop_times` |
+| `feed_version_id` | STRING | No | Timetable version valid on `service_date` |
+| `route_id`, `stop_id` | STRING | No | From the timetable |
+| `direction` | STRING | Yes | `UP` or `DOWN`, parsed from the route name (FR-22); null if undetectable |
+| `vehicle_id` | STRING | Yes | Bus that served the stop |
+| `scheduled_arrival_ts` | TIMESTAMP | No | service_date midnight (IST) + scheduled seconds (FR-21) |
+| `actual_arrival_ts` | TIMESTAMP | Yes | **Null = arrival not detected** |
+| `delay_s` | INT | Yes | `actual − scheduled` in seconds; null when not detected |
+| `is_on_time` | BOOLEAN | Yes | `delay_s` between −60 and +300 (document 01, §5) |
+| `arrival_method` | STRING | Yes | `closest_ping` or `interpolated` |
+| `match_method` | STRING | No | `trip_id` or `route_time_fallback` (FR-24) |
+| `nearest_distance_m` | DOUBLE | Yes | Distance from the stop of the closest ping |
+| `status` | STRING | No | `provisional` or `final` (ADR-0005) |
+| `_computed_at` | TIMESTAMP | No | When the row was computed |
+
 ## 4. Partitioning and clustering
 
 ## 5. Open questions
