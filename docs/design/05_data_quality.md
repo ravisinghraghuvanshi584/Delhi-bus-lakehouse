@@ -76,8 +76,8 @@ the day (F13); a single daily figure would raise false alarms every morning and 
 |---|---|---|---|---|---|---|
 | DQ-30 | `gold.fact_stop_arrival` | Primary key `(journey_id, stop_sequence)` unique | Uniqueness | FAIL | 0 duplicates | FR-41 |
 | DQ-31 | `gold.fact_stop_arrival` | Rows = sum of `stops_passed` over all journeys of the date | Completeness | FAIL | exact match | FR-30, M4 |
-| DQ-32 | `gold.fact_stop_arrival` | Median `delay_s` across detected arrivals of matched journeys | Sanity | FAIL | between −10 and +60 min | A-06; also catches service-date and unit bugs |
-| DQ-33 | `gold.fact_journey` | Trip match rate: `MATCHED` ÷ all journeys | Completeness | Record | no target (M3); always shown with on-time figures | M3 |
+| DQ-32 | `gold.fact_stop_arrival` | Median `delay_s` across detected arrivals of matched journeys | Sanity | FAIL | between −10 and +60 min, on at least 1,000 matched arrivals (fewer = cannot verify = FAIL) | A-06; also catches service-date and unit bugs |
+| DQ-33 | `gold.fact_journey` | Trip match rate: `MATCHED` ÷ all journeys | Completeness | Record + WARN | no target (M3); WARN if it drops by more than 20 percentage points against the previous 7-day median | M3; a sudden collapse usually means a time or date bug, which would also starve DQ-32 |
 | DQ-34 | `gold.fact_stop_arrival` | Detected ÷ passed stops | Completeness | WARN | ≥ 85% | M4 |
 | DQ-35 | `gold.mart_route_otp_daily` | Sum of `stops_detected` = detected arrivals of matched journeys in the fact, per date | Reconciliation | FAIL | exact match | FR-31 |
 | DQ-36 | `gold.fact_journey` | `journey_id` unique | Uniqueness | FAIL | 0 duplicates | 03 §2.1 |
@@ -120,4 +120,4 @@ WARN alerts are sent as a daily summary rather than immediately, to avoid alert 
 | Version | Date | Changes |
 |---|---|---|
 | v0.1 | 2026-12-22 | First draft |
-| v1.0 | 2026-12-25 | Updated from live-feed discovery (PR #10) and ADR-0008: Record level for metrics without a target; principle 7 (classification is not quarantine); new checks DQ-06, DQ-14, DQ-24 to DQ-29, DQ-36 to DQ-39; DQ-10, DQ-30 to DQ-35 rewritten for journeys; measured values shown next to thresholds; DQQ-03 |
+| v1.0 | 2026-12-25 | Updated from live-feed discovery (PR #10) and ADR-0008: Record level for metrics without a target; principle 7 (classification is not quarantine); new checks DQ-06, DQ-14, DQ-24 to DQ-29, DQ-36 to DQ-39; DQ-10, DQ-30 to DQ-35 rewritten for journeys; measured values shown next to thresholds; DQQ-03 |; DQ-32 minimum sample and DQ-33 drop alert
