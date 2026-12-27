@@ -31,7 +31,7 @@ Created 2026-12-27. Code: [`ingestion/bridge/s3_to_volume.py`](../../ingestion/b
 |---|---|---|---|
 | IAM OIDC identity provider | `token.actions.githubusercontent.com` | Audience `sts.amazonaws.com`; trusted identity propagation off | Lets GitHub Actions get temporary AWS credentials without stored keys (ADR-0007) |
 | IAM policy | `delhi-bus-bridge-policy` | [`bridge-policy.json`](bridge-policy.json): list and read `raw/` only | The bridge never writes or deletes in S3 (document 02, §6.2) |
-| IAM role | `delhi-bus-bridge-role` | Web identity; trust condition `sub = repo:ravisinghraghuvanshi584/Delhi-bus-lakehouse:ref:refs/heads/main` | Only reviewed workflow code on `main` can assume it |
+| IAM role | `delhi-bus-bridge-role` | Web identity; trust condition (StringEquals) `sub = repo:ravisinghraghuvanshi584@251437455/Delhi-bus-lakehouse@1497371695:ref:refs/heads/main` (GitHub's ID-based subject; the console's name-only format was denied) | Only reviewed workflow code on `main` can assume it |
 | GitHub ruleset | `protect-main` | Pull request required; no force pushes; no deletion | Makes "code on main is reviewed" a rule, not a habit |
 | GitHub secrets | `AWS_ROLE_ARN`, `DATABRICKS_HOST`, `DATABRICKS_TOKEN` | Token comment `github-actions-bridge`, lifetime 90 days (created 2026-12-27) | Account number and token stay out of the public repo |
 
