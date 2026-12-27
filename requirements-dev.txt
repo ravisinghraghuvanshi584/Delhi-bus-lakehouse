@@ -1,2 +1,3 @@
 boto3
 moto[s3,ssm]==5.2.7
+databricks-sdk==0.180.0

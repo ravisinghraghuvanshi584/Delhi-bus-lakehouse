@@ -1,0 +1,2 @@
+boto3==1.45.8
+databricks-sdk==0.180.0
