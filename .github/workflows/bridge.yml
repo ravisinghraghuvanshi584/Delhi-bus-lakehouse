@@ -1,0 +1,49 @@
+name: bridge-s3-to-volume
+
+# Copies new raw files from S3 into the Databricks volume every hour (document 02, §4).
+# AWS access: OIDC role restricted to this repo on main (ADR-0007). No stored AWS keys.
+on:
+  schedule:
+    - cron: "7 * * * *"            # every hour at :07 (UTC minutes = IST minutes)
+  workflow_dispatch:
+    inputs:
+      lookback_hours:
+        description: "Hours to look back (1 to 336). Use more to backfill after an outage."
+        required: false
+        default: "3"
+
+permissions:
+  id-token: write                  # lets the job request a GitHub OIDC token for AWS
+  contents: read
+
+concurrency:
+  group: bridge                    # never two bridge runs at once
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r ingestion/bridge/requirements.txt
+
+      - name: Assume the bridge role (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+          role-session-name: delhi-bus-bridge
+
+      - name: Copy new raw files to the volume
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours || '3' }}
+        run: python ingestion/bridge/s3_to_volume.py

@@ -1,0 +1,110 @@
+"""Bridge: copy new raw files from S3 into the Databricks raw volume.
+
+Runs hourly in GitHub Actions (.github/workflows/bridge.yml). Looks back LOOKBACK_HOURS
+(default 3) and copies only files that are missing from the volume, or whose size differs
+(a damaged earlier copy). The overlap catches late files and recovers missed runs; skipping
+existing files keeps it idempotent. Never deletes anything: S3 retention is a lifecycle rule.
+
+AWS credentials come from the GitHub OIDC role; Databricks from DATABRICKS_HOST and
+DATABRICKS_TOKEN. Neither is ever printed.
+"""
+import io
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+IST = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_SOURCES = "vehicle_positions,poll_log"
+
+
+def ist_dates(start_utc, end_utc):
+    """Every IST calendar date touched by [start_utc, end_utc], oldest first."""
+    d, last = start_utc.astimezone(IST).date(), end_utc.astimezone(IST).date()
+    out = []
+    while d <= last:
+        out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def list_s3(s3, bucket, prefix, cutoff):
+    """{key: size} for objects under prefix modified at or after cutoff."""
+    found = {}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            if obj["LastModified"] >= cutoff and not obj["Key"].endswith("/"):
+                found[obj["Key"]] = obj["Size"]
+    return found
+
+
+def list_volume(files, directory, not_found):
+    """{file name: size} already in a volume directory; empty if the directory does not exist."""
+    try:
+        return {e.name: e.file_size for e in files.list_directory_contents(directory) if not e.is_directory}
+    except not_found:
+        return {}
+
+
+def bridge(s3, files, bucket, volume_root, lookback_hours, now_utc, sources, errors):
+    """Copy missing files. Returns a summary dict; summary['failed'] > 0 means the run must fail."""
+    cutoff = now_utc - timedelta(hours=lookback_hours)
+    summary = {"listed": 0, "present": 0, "copied": 0, "repaired": 0, "failed": 0}
+    for source in sources:
+        for day in ist_dates(cutoff, now_utc):
+            prefix = f"raw/{source}/dt={day}/"
+            directory = f"{volume_root}/{source}/dt={day}"
+            in_s3 = list_s3(s3, bucket, prefix, cutoff)
+            if not in_s3:
+                continue
+            in_volume = list_volume(files, directory, errors.NotFound)
+            if not in_volume:
+                try:
+                    files.create_directory(directory)
+                except errors.AlreadyExists:
+                    pass
+            for key, size in sorted(in_s3.items()):
+                summary["listed"] += 1
+                name = key.rsplit("/", 1)[1]
+                existing = in_volume.get(name)
+                if existing == size:
+                    summary["present"] += 1
+                    continue
+                try:
+                    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+                    files.upload(f"{directory}/{name}", io.BytesIO(body), overwrite=existing is not None)
+                    summary["repaired" if existing is not None else "copied"] += 1
+                except errors.AlreadyExists:
+                    summary["present"] += 1          # another run copied it meanwhile
+                except Exception as e:               # keep going; report and fail the run at the end
+                    summary["failed"] += 1
+                    print(f"FAILED {key}: {type(e).__name__}")
+        print(f"{source}: done")
+    return summary
+
+
+def main():
+    import boto3
+    from databricks.sdk import WorkspaceClient, errors
+
+    for var in ("DATABRICKS_HOST", "DATABRICKS_TOKEN"):
+        if not os.environ.get(var):
+            sys.exit(f"{var} is not set")
+    bucket = os.environ.get("BUCKET", "delhi-bus-raw-ravisingh")
+    volume_root = os.environ.get("VOLUME_ROOT", "/Volumes/transit/raw/landing").rstrip("/")
+    lookback = float(os.environ.get("LOOKBACK_HOURS") or 3)
+    if not 1 <= lookback <= 14 * 24:
+        sys.exit("LOOKBACK_HOURS must be between 1 and 336 (S3 keeps 14 days)")
+    sources = [s.strip() for s in os.environ.get("SOURCES", DEFAULT_SOURCES).split(",") if s.strip()]
+
+    s3 = boto3.client("s3", region_name=os.environ.get("AWS_REGION", "ap-south-1"))
+    files = WorkspaceClient().files
+    now = datetime.now(timezone.utc)
+    print(f"Bridge run at {now.astimezone(IST):%Y-%m-%d %H:%M} IST, lookback {lookback:g} h, sources {sources}")
+    summary = bridge(s3, files, bucket, volume_root, lookback, now, sources, errors)
+    print("Summary:", summary)
+    if summary["failed"]:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

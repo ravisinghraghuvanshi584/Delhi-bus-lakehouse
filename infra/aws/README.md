@@ -1,4 +1,4 @@
-# AWS ingestion: position poller
+# AWS ingestion: position poller and bridge
 
 Record of the AWS resources behind the position poller (document 02, §2; ADR-0003), created in the console
 on 2026-12-27. Region: **Asia Pacific (Mumbai) `ap-south-1`**. Every resource is tagged `project = delhi-bus-lakehouse`.
@@ -21,6 +21,23 @@ No account IDs, ARNs with account numbers, or secrets are stored in this reposit
 | CloudWatch alarm | `delhi-bus-no-invocations-15min` | Invocations, Sum, 5 min, < 1 for 3 of 3, missing data = breaching | Schedule stopped: nothing runs, so there are no errors to count (FR-42) |
 | CloudWatch alarm | `delhi-bus-polls-failing-15min` | Errors, Sum, 5 min, ≥ 3 for 3 of 3, missing data = not breaching | Runs happen but fail: API down or poller broken (FR-42) |
 | AWS Budget | `delhi-bus-monthly` | USD 1.00 monthly, credits excluded, alerts at 100% actual and forecasted | M8 |
+
+## Bridge (S3 to Databricks)
+
+Created 2026-12-27. Code: [`ingestion/bridge/s3_to_volume.py`](../../ingestion/bridge/s3_to_volume.py), run hourly at :07 by
+[`.github/workflows/bridge.yml`](../../.github/workflows/bridge.yml).
+
+| Resource | Name | Key settings | Why |
+|---|---|---|---|
+| IAM OIDC identity provider | `token.actions.githubusercontent.com` | Audience `sts.amazonaws.com`; trusted identity propagation off | Lets GitHub Actions get temporary AWS credentials without stored keys (ADR-0007) |
+| IAM policy | `delhi-bus-bridge-policy` | [`bridge-policy.json`](bridge-policy.json): list and read `raw/` only | The bridge never writes or deletes in S3 (document 02, §6.2) |
+| IAM role | `delhi-bus-bridge-role` | Web identity; trust condition `sub = repo:ravisinghraghuvanshi584/Delhi-bus-lakehouse:ref:refs/heads/main` | Only reviewed workflow code on `main` can assume it |
+| GitHub ruleset | `protect-main` | Pull request required; no force pushes; no deletion | Makes "code on main is reviewed" a rule, not a habit |
+| GitHub secrets | `AWS_ROLE_ARN`, `DATABRICKS_HOST`, `DATABRICKS_TOKEN` | Token comment `github-actions-bridge`, lifetime 90 days (created 2026-12-27) | Account number and token stay out of the public repo |
+
+The bridge looks back 3 hours, copies only files missing from `/Volumes/transit/raw/landing/<source>/dt=YYYY-MM-DD/`,
+and re-copies a file whose size differs from S3 (a damaged earlier copy). A manual run with a larger `lookback_hours`
+(up to 336) backfills after an outage. A failed run fails the workflow, and GitHub emails the repo owner.
 
 ## What the poller writes
 
@@ -46,5 +63,10 @@ bronze, where the parser can be fixed and data reprocessed.
   alarms once CloudShell works.
 - **Partial failures** (some polls failing, not most) do not trigger an alarm; they are caught next day by DQ-01.
 - **Free plan ends 2027-02-10.** Decide by 2027-02-01 whether to stop collecting or upgrade (document 01, C-02).
+- **Databricks token expires 90 days after 2026-12-27** (about 2027-03-27): renew it and update `DATABRICKS_TOKEN`.
+- **GitHub disables scheduled workflows** in public repositories after 60 days without repository activity; re-enable
+  the workflow if that happens.
+- **Overwritten volume files:** if the bridge repairs a damaged copy, Auto Loader does not reprocess it by default;
+  reprocess that file manually.
 - **Inactive NHTSA credentials:** the access key of `nhtsa-pipeline-service` was deactivated on 2026-12-25; delete the
   key and the user after 2027-01-08 if nothing has needed it.
