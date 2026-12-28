@@ -1,0 +1,30 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListRawPrefixOnly",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::delhi-bus-raw-ravisingh",
+      "Condition": { "StringLike": { "s3:prefix": ["raw/*"] } }
+    },
+    {
+      "Sid": "ReadRawObjectsOnly",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::delhi-bus-raw-ravisingh/raw/*"
+    },
+    {
+      "Sid": "ReadDatabricksTokenOnly",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:ap-south-1:<ACCOUNT_ID>:parameter/delhi-bus/databricks-token"
+    },
+    {
+      "Sid": "WriteOwnLogsOnly",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:ap-south-1:<ACCOUNT_ID>:log-group:/aws/lambda/delhi-bus-bridge:*"
+    }
+  ]
+}

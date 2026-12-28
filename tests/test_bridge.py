@@ -6,10 +6,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import boto3
 from moto import mock_aws
-from databricks.sdk import errors
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingestion" / "bridge"))
 import s3_to_volume as b
+import databricks_files as errors
 
 os.environ.update(AWS_DEFAULT_REGION="ap-south-1", AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x")
 BUCKET, ROOT = "delhi-bus-raw-ravisingh", "/Volumes/transit/raw/landing"
@@ -41,9 +41,9 @@ def check(name, cond, detail=""):
     if not cond: FAILED.append(name)
 
 
-def run(s3, files, now, lookback=3):
+def run(s3, files, now, lookback=3, should_stop=None):
     with contextlib.redirect_stdout(io.StringIO()):
-        return b.bridge(s3, files, BUCKET, ROOT, lookback, now, ["vehicle_positions", "poll_log"], errors)
+        return b.bridge(s3, files, BUCKET, ROOT, lookback, now, ["vehicle_positions", "poll_log"], errors, should_stop)
 
 
 # Pure function: IST dates across midnight
@@ -86,6 +86,10 @@ with mock_aws():
     s = run(s3, FakeFiles(race_names={"vp_0.pb"}), now)
     check("AlreadyExists race counted as present, not failure", s["present"] == 1 and s["failed"] == 0, str(s))
 
+    calls = iter([False, False, True, True])
+    s = run(s3, FakeFiles(), now, should_stop=lambda: next(calls))
+    check("time budget: stops cleanly, rest deferred (not failed)", s["copied"] == 2 and s["deferred"] == 2 and s["failed"] == 0, str(s))
+
     s = run(s3, FakeFiles(), now)
     check("S3 never modified (bridge is read-only)", len(s3.list_objects_v2(Bucket=BUCKET)["Contents"]) == 5)
 
@@ -102,6 +106,6 @@ for env, msg in [({}, "DATABRICKS_HOST is not set"),
         os.environ.pop(k, None)
         if saved[k] is not None: os.environ[k] = saved[k]
 
-total = 15
+total = 16
 print(f"\n{total - len(FAILED)} of {total} passed")
 sys.exit(1 if FAILED else 0)

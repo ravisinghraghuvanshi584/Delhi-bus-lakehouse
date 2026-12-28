@@ -1,12 +1,12 @@
 """Bridge: copy new raw files from S3 into the Databricks raw volume.
 
-Runs three times an hour in GitHub Actions (.github/workflows/bridge.yml). Looks back LOOKBACK_HOURS
+Runs hourly in AWS Lambda (lambda_function.py, ADR-0009). Looks back LOOKBACK_HOURS
 (default 26) and copies only files that are missing from the volume, or whose size differs
 (a damaged earlier copy). The overlap catches late files and recovers missed runs; skipping
 existing files keeps it idempotent. Never deletes anything: S3 retention is a lifecycle rule.
 
-AWS credentials come from the GitHub OIDC role; Databricks from DATABRICKS_HOST and
-DATABRICKS_TOKEN. Neither is ever printed.
+Talks to Databricks through databricks_files.FilesClient (standard library only).
+Credentials are never printed.
 """
 import io
 import os
@@ -45,10 +45,12 @@ def list_volume(files, directory, not_found):
         return {}
 
 
-def bridge(s3, files, bucket, volume_root, lookback_hours, now_utc, sources, errors):
-    """Copy missing files. Returns a summary dict; summary['failed'] > 0 means the run must fail."""
+def bridge(s3, files, bucket, volume_root, lookback_hours, now_utc, sources, errors, should_stop=None):
+    """Copy missing files. Returns a summary dict; summary['failed'] > 0 means the run must fail.
+    should_stop() is checked before each copy; when it returns True the rest is counted as deferred
+    (left for the next run, which picks it up because copying is idempotent)."""
     cutoff = now_utc - timedelta(hours=lookback_hours)
-    summary = {"listed": 0, "present": 0, "copied": 0, "repaired": 0, "failed": 0}
+    summary = {"listed": 0, "present": 0, "copied": 0, "repaired": 0, "deferred": 0, "failed": 0}
     for source in sources:
         for day in ist_dates(cutoff, now_utc):
             prefix = f"raw/{source}/dt={day}/"
@@ -69,6 +71,9 @@ def bridge(s3, files, bucket, volume_root, lookback_hours, now_utc, sources, err
                 if existing == size:
                     summary["present"] += 1
                     continue
+                if should_stop and should_stop():
+                    summary["deferred"] += 1
+                    continue
                 try:
                     body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
                     files.upload(f"{directory}/{name}", io.BytesIO(body), overwrite=existing is not None)
@@ -83,8 +88,9 @@ def bridge(s3, files, bucket, volume_root, lookback_hours, now_utc, sources, err
 
 
 def main():
+    """Manual/local run (needs AWS credentials for S3). Hourly runs use lambda_function.py."""
     import boto3
-    from databricks.sdk import WorkspaceClient, errors
+    import databricks_files as errors
 
     for var in ("DATABRICKS_HOST", "DATABRICKS_TOKEN"):
         if not os.environ.get(var):
@@ -97,7 +103,7 @@ def main():
     sources = [s.strip() for s in os.environ.get("SOURCES", DEFAULT_SOURCES).split(",") if s.strip()]
 
     s3 = boto3.client("s3", region_name=os.environ.get("AWS_REGION", "ap-south-1"))
-    files = WorkspaceClient().files
+    files = errors.FilesClient(os.environ["DATABRICKS_HOST"], os.environ["DATABRICKS_TOKEN"])
     now = datetime.now(timezone.utc)
     print(f"Bridge run at {now.astimezone(IST):%Y-%m-%d %H:%M} IST, lookback {lookback:g} h, sources {sources}")
     summary = bridge(s3, files, bucket, volume_root, lookback, now, sources, errors)
