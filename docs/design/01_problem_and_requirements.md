@@ -171,7 +171,7 @@ A headway under 2 minutes counts as bunching.
 |---|---|---|
 | C-01 | Total cost must be USD 0 | Free tiers only: AWS Free plan, Databricks Free Edition, public GitHub repo |
 | C-02 | AWS Free plan lasts up to 6 months | The project must be built and its history collected within that window |
-| C-03 | Databricks Free Edition cannot read our S3 bucket or call external APIs | Ingestion runs outside Databricks (Lambda → S3), with an hourly GitHub Actions bridge into a volume |
+| C-03 | Databricks Free Edition cannot read our S3 bucket or call external APIs | Ingestion runs outside Databricks (Lambda → S3), with an hourly bridge (AWS Lambda, ADR-0009) into a volume |
 | C-04 | Databricks Free Edition has a daily compute quota and serverless-only compute | Jobs run on schedules (hourly/nightly), never continuously; heavy work is batched |
 | C-05 | The feed's trip_id and start_time do not identify journeys, and its route_id is right only part of the time (F1, F15, F16) | Routes are verified against shapes; headway regularity is the primary metric; OTP covers matched journeys only (ADR-0008) |
 | C-06 | Delhi data is licensed for non-commercial use | Not redistributed; raw data never enters the public repository |
