@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-28
-- **Supersedes:** [ADR-0007](0007-bridge-oidc-authentication.md)
+- **Supersedes:** [ADR-0007](0007-oidc-for-bridge-aws-access.md)
 - **Related:** [02 · Architecture §2, §4, §5, §6](../design/02_architecture.md), [infra/aws/README.md](../../infra/aws/README.md), C-01, C-03, NFR-07, NFR-08, M2
 
 ## Context
