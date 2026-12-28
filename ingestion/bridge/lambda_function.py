@@ -10,6 +10,7 @@ Environment variables:
     TOKEN_PARAM         SSM SecureString holding the Databricks token (default /delhi-bus/databricks-token)
     LOOKBACK_HOURS      default 26; a manual test event {"lookback_hours": N} overrides it (1 to 336)
     SOURCES             default vehicle_positions,poll_log
+    COPY_WORKERS        parallel copies, default 8 (1 to 16)
 """
 import json
 import os
@@ -50,9 +51,21 @@ def lookback_from(event):
     return value
 
 
+def workers_from_env():
+    raw = os.environ.get("COPY_WORKERS") or s3_to_volume.DEFAULT_WORKERS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("COPY_WORKERS must be a whole number") from None
+    if not 1 <= value <= 16:
+        raise ValueError("COPY_WORKERS must be between 1 and 16")
+    return value
+
+
 def lambda_handler(event, context):
     global _token
     lookback = lookback_from(event)
+    workers = workers_from_env()
     sources = [s.strip() for s in os.environ.get("SOURCES", s3_to_volume.DEFAULT_SOURCES).split(",") if s.strip()]
     files = databricks_files.FilesClient(os.environ["DATABRICKS_HOST"], get_token())
     should_stop = (lambda: context.get_remaining_time_in_millis() < SAFETY_MARGIN_MS) if context else None
@@ -62,7 +75,7 @@ def lambda_handler(event, context):
             s3, files,
             os.environ.get("BUCKET", "delhi-bus-raw-ravisingh"),
             os.environ.get("VOLUME_ROOT", "/Volumes/transit/raw/landing").rstrip("/"),
-            lookback, now, sources, databricks_files, should_stop,
+            lookback, now, sources, databricks_files, should_stop, workers,
         )
     except databricks_files.ApiError as e:
         if "HTTP 401" in str(e) or "HTTP 403" in str(e):

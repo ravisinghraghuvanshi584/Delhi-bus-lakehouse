@@ -25,7 +25,18 @@ class Ctx:
     def get_remaining_time_in_millis(s): return s.remaining.pop(0) if len(s.remaining) > 1 else s.remaining[0]
 
 
-def scenario(name, event=None, ctx=None, fail_names=(), auth_error=False, expect_raise=None, check_fn=None):
+def scenario(name, event=None, ctx=None, fail_names=(), auth_error=False, expect_raise=None, check_fn=None, env=None):
+    saved = {k: os.environ.get(k) for k in (env or {})}
+    os.environ.update(env or {})
+    try:
+        _scenario(name, event, ctx, fail_names, auth_error, expect_raise, check_fn)
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None: os.environ[k] = v
+
+
+def _scenario(name, event, ctx, fail_names, auth_error, expect_raise, check_fn):
     with mock_aws():
         s3 = boto3.client("s3")
         s3.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-south-1"})
@@ -75,6 +86,11 @@ scenario("failed copy: summary logged, then BridgeFailed", ctx=Ctx([900_000]), f
 scenario("401 from Databricks: BridgeFailed, cached token cleared", ctx=Ctx([900_000]), auth_error=True, expect_raise="BridgeFailed",
          check_fn=lambda r, st, lg, tk, lf: lf._token is None and "HTTP 401" in lg)
 
-total = 7
+scenario("COPY_WORKERS=1 still copies everything", ctx=Ctx([900_000]), env={"COPY_WORKERS": "1"},
+         check_fn=lambda r, st, lg, tk, lf: r["copied"] == 4 and len(st) == 4)
+scenario("COPY_WORKERS out of range rejected", env={"COPY_WORKERS": "64"}, expect_raise="ValueError")
+scenario("COPY_WORKERS not a number rejected", env={"COPY_WORKERS": "8; rm -rf /"}, expect_raise="ValueError")
+
+total = 10
 print(f"\n{total - len(FAILED)} of {total} passed")
 sys.exit(1 if FAILED else 0)
