@@ -5,7 +5,7 @@ name: bridge-s3-to-volume
 # AWS access: OIDC role restricted to this repo on main (ADR-0007). No stored AWS keys.
 on:
   schedule:
-    - cron: "7,27,47 * * * *"      # three times an hour (UTC minutes = IST minutes)
+    - cron: "7,27,47 * * * *"      # three times an hour, in UTC (= IST :37, :57, :17)
   workflow_dispatch:
     inputs:
       lookback_hours:
