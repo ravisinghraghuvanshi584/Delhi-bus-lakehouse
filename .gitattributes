@@ -1,0 +1,9 @@
+# Text files: stored and checked out with LF line endings on every platform
+* text=auto eol=lf
+
+# Binary files: never touch their bytes
+*.png     binary
+*.jpg     binary
+*.zip     binary
+*.pb      binary
+*.parquet binary
