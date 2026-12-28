@@ -4,9 +4,9 @@
 |---|---|
 | **Project** | Delhi Bus Reliability Lakehouse |
 | **Author** | Ravi Singh Raghuvanshi |
-| **Status** | v1.1 |
+| **Status** | v1.2 |
 | **Last updated** | 2026-12-28 |
-| **Related** | [01 · Problem & Requirements](01_problem_and_requirements.md), [ADR-0008](../adr/0008-trip-matching-strategy.md), [Live-feed discovery notebook](../../notebooks/00_rt_feed_discovery.ipynb) |
+| **Related** | [01 · Problem & Requirements](01_problem_and_requirements.md), [ADR-0008](../adr/0008-trip-matching-strategy.md), [ADR-0009](../adr/0009-bridge-on-aws-lambda.md), [Live-feed discovery notebook](../../notebooks/00_rt_feed_discovery.ipynb) |
 
 ## 1. Overview
 
@@ -15,8 +15,8 @@ lakehouse through layers of increasing quality until they answer the business qu
 
 - **Ingestion runs outside Databricks.** Free Edition cannot call external APIs or read our S3 bucket (C-03),
   so small serverless functions on AWS fetch the sources and write raw files to S3.
-- **A scheduled bridge** copies new raw files hourly from S3 into Databricks volumes, which hold the
-  permanent raw archive (NFR-04).
+- **A scheduled bridge**, also an AWS Lambda function, copies new raw files hourly from S3 into Databricks
+  volumes, which hold the permanent raw archive (NFR-04, ADR-0009).
 - **Databricks does all processing** with PySpark: raw files → bronze (parsed) → silver (cleaned) →
   gold (business-ready), with the timetable versioned in a separate reference layer.
 - **Gold verifies the feed before trusting it:** each bus's reported route is checked against the route's
@@ -34,8 +34,8 @@ flowchart LR
   subgraph AWS["AWS free tier"]
     LB["Lambda pollers<br/>positions: every 1 min<br/>timetable: daily · weather: hourly"]
     S3[("S3 raw/<br/>14-day transit buffer")]
+    BRG["Bridge Lambda<br/>hourly, new files only"]
   end
-  GH["GitHub Actions bridge<br/>every 20 min, new files only"]
   subgraph DBX["Databricks Free Edition · catalog: transit"]
     VOL[("Volumes<br/>permanent raw archive")]
     BR["bronze<br/>parsed, 1:1 with raw"]
@@ -50,7 +50,7 @@ flowchart LR
   RT --> LB
   GT --> LB
   WX --> LB
-  LB --> S3 --> GH --> VOL
+  LB --> S3 --> BRG --> VOL
   VOL --> BR --> SV --> GD --> MLN
   VOL --> REF --> GD
   GD --> OUT
@@ -68,7 +68,7 @@ flowchart LR
 | Position poller | Fetch the vehicle-positions feed every 60 s with one quick retry within the same minute for connection errors and timeouts, write each snapshot unchanged plus a poll log entry | AWS Lambda (Python) on an EventBridge schedule; prototyped as `ingestion/poll_local.py` | Databricks Free Edition cannot call external APIs (C-03); Lambda requests are always free (C-01). FR-01, FR-02, F12 |
 | Timetable and weather fetchers | Check daily for a new GTFS ZIP (by hash); fetch hourly weather | AWS Lambda (Python) | FR-03, FR-04; same reason as above |
 | Raw buffer | Hold raw files until they are copied into Databricks | Amazon S3, 14-day lifecycle rule | Lambda needs a landing place; Databricks cannot receive files directly (C-03). NFR-04 |
-| Bridge | Three times an hour, look at the last 26 hours of raw files in S3 and copy only those not yet in the volume | GitHub Actions + Databricks CLI | Free Edition cannot read S3 (C-03); free on a public repo (C-01). Copying only new files keeps transfer out of AWS at about 20 GB a month (§3.4) |
+| Bridge | Every hour, look at the last 26 hours of raw files in S3 and copy, up to 8 at a time, only those missing from the volume or whose size differs | AWS Lambda (Python) on an EventBridge schedule; a small standard-library client for the Databricks Files API | Free Edition cannot read S3 (C-03); runs within the Lambda free tier (C-01) and, unlike GitHub's scheduler, on time (ADR-0009). Copying only new files keeps transfer out of AWS at about 20 GB a month (§3.4) |
 | Raw archive | Permanent, immutable copy of every source file | Unity Catalog volumes (`transit.raw.*`) | Enables full recomputation of any date (FR-10, FR-11, NFR-05) |
 | Bronze layer | Parse raw files into tables, 1:1 with raw, with source-file and ingestion-time metadata | Auto Loader + PySpark → Delta | Replayable parsing, separate from cleaning (FR-05) |
 | Reference layer | Keep every timetable version with its validity dates, including stops and shapes | PySpark + Delta MERGE (SCD Type 2) | Join each service date to the timetable valid then (FR-13); shapes are needed for route verification |
@@ -78,7 +78,7 @@ flowchart LR
 | Orchestration | Schedule jobs, manage dependencies, retry failures, send alerts | Databricks Lakeflow Jobs | FR-40 to FR-42; quota-friendly schedules (C-04) |
 | Observability | Record data-quality results and run logs; pipeline-health dashboard | Delta tables in `transit.ops` + Databricks SQL dashboard | FR-43, FR-44 |
 | Source control and CI | Version all code, SQL and docs; changes via pull requests | GitHub | NFR-10 |
-| Secrets | Store API keys and tokens outside code | `.env` (local), AWS SSM Parameter Store, GitHub secrets, Databricks secret scopes | NFR-07 |
+| Secrets | Store API keys and tokens outside code | `.env` (local), AWS SSM Parameter Store, Databricks secret scopes | NFR-07 |
 
 ## 3. Data flows
 
@@ -88,8 +88,8 @@ flowchart LR
 |---|---|---|---|---|
 | 1 | Published | Delhi GTFS-Realtime API | – | 0 |
 | 2 | Fetched and saved as a raw file | Position poller → S3 `raw/` | ≤ 1 min (polls every 60 s) | ~1 min |
-| 3 | Waiting for the bridge | S3 | ≤ 60 min (bridge scheduled every 20 min; GitHub can delay or skip runs, AQ-03) | ~61 min |
-| 4 | Copied into Databricks | Bridge → `transit.raw.landing` volume | ~1–2 min | ~63 min |
+| 3 | Waiting for the bridge | S3 | ≤ 60 min (bridge runs hourly at :07) | ~61 min |
+| 4 | Copied into Databricks | Bridge → `transit.raw.landing` volume | < 1 min (a run copying a full hour of files measured 35 s, ADR-0009) | ~62 min |
 | 5 | Parsed and cleaned | Hourly job: bronze → silver | ~10–20 min | **~80–90 min (silver, M2)** |
 | 6 | Arrivals and reliability marts built | Nightly job → gold | until the nightly run | **≤ ~24 h (gold)** |
 | 7 | Displayed | Dashboard reads gold | on refresh | – |
@@ -115,6 +115,7 @@ Volumes measured during live-feed discovery (F13), at the midday rate. Full-day 
 | S3 transit buffer | | ~9 GB held at any time | | 14 days × 0.66 GB |
 | Transfer out of AWS (bridge) | ~0.66 GB | ~20 GB | | Within AWS's 100 GB/month free transfer out, because only new files are copied |
 | S3 write requests | 1,440 | ~43,000 | | One per snapshot |
+| Bridge Lambda compute | ~210 GB-s | ~6,500 GB-s | | 24 runs of ~35 s at 256 MB; the free tier is 400,000 GB-s a month |
 | Position rows, silver | ~5.3 M | ~160 M | ~320 M | After dedup (11.4% repeats removed) |
 
 **Cost:** estimated well under USD 1 a month (S3 storage and write requests), covered by AWS Free plan
@@ -130,7 +131,7 @@ so a slow run never overlaps the next. Every task retries up to 3 times before t
 | Position poller (AWS) | Every 1 min | Fetch (one retry within the minute) → save raw file → write poll log | FR-01, FR-02 |
 | Weather fetcher (AWS) | Hourly at :05 | Fetch Delhi weather → save raw file | FR-04 |
 | Timetable fetcher (AWS) | Daily at 05:00 | Download GTFS ZIP → compare hash → save only if changed | FR-03 |
-| Bridge (GitHub Actions) | Three times an hour (:07, :27, :47) | List the last 26 hours of raw files in S3 → copy those not yet in the volume | C-03; GitHub delays and skips scheduled runs, so frequent runs plus a 26-hour lookback stop skipped runs from losing data |
+| Bridge (AWS) | Hourly at :07 (EventBridge Scheduler, Asia/Kolkata) | List the last 26 hours of raw files in S3 → copy those missing from the volume, 8 in parallel | C-03; the 26-hour lookback makes the next run the retry, so a failed or missed run costs freshness, never data (ADR-0009) |
 | hourly_pipeline (Databricks) | Hourly at :20 | bronze → silver → provisional verified stop arrivals (last 3 h) → score predictions → hourly DQ checks | Fresh current delays for hourly predictions (resolves AQ-01) |
 | nightly_pipeline (Databricks) | Daily at 06:30 | refresh timetable version (if new) → final verified stop arrivals and journey matching for the previous service date (replace provisional) → gold marts (headway, bunching, segments, on-time) → compare yesterday's predictions with actuals → daily DQ checks → table maintenance | Runs after the service day has fully ended (see below) |
 | weekly_retrain (Databricks) | Sundays at 07:30 | build features → train → evaluate vs champion → register if better | M7; promotes only better models |
@@ -148,7 +149,8 @@ the previous service day's data is complete only after ~06:00.
 | Feed returns malformed or empty data | Parse errors flagged in bronze; quarantine-rate alert (M5) | Bad rows excluded from silver | Fix the parser if the format changed, then reprocess from raw |
 | Feed reports a wrong route for a bus | Shape verification in gold; shape verification rate (M9) | Fewer verified arrivals for that period | Fragment quarantined with a reason (ADR-0008); recalibrate thresholds if the rate drops for no feed-related reason (OQ-10) |
 | Poller (Lambda) fails or misses runs | Gaps in the poll log; feed-completeness drop (M1) | Same as an API gap | Fix and redeploy; gaps during the outage are permanent |
-| Bridge fails (GitHub Actions down, expired Databricks token) | Alert when the volume receives no new files for 2 h | Processing pauses; **no data lost** while files remain in S3 (14 days) | Fix the cause, then run the workflow manually for the missed hours |
+| Bridge fails (Lambda error, expired Databricks token, Databricks API down) | CloudWatch alarms by email: no invocations for 2 h, or errors in 2 consecutive hours | Processing pauses; **no data lost** while files remain in S3 (14 days) | Fix the cause; the next hourly run catches up through its 26-hour lookback. For a longer outage, invoke the function with `{"lookback_hours": N}` (up to 336) |
+| Bridge run nears its timeout (large backlog) | `deferred` count in the run summary | Some files wait one more hour | Automatic: the run stops starting copies a minute before its timeout and the next run continues (copying is idempotent) |
 | Databricks job fails or quota exhausted | Job retries; failure alert (FR-40) | Silver and gold fall behind | The next run catches up automatically (Auto Loader processes all pending files); nightly work is re-run for its run_date (FR-41) |
 | Bad code deployed (logic bug) | DQ checks and sanity checks (e.g. median delay in hours, A-06) | Wrong numbers in silver and gold | Revert the commit, restore tables with Delta time travel if needed, then backfill affected dates from raw |
 | New timetable published | Daily hash check | None: a new version is added | SCD2: each service date joins to the version valid on that date |
@@ -161,14 +163,14 @@ the previous service day's data is complete only after ~06:00.
 | Secret | Used by | Stored in | Never in |
 |---|---|---|---|
 | Delhi API key | Position poller (sent in the `x-api-key` header) | AWS SSM Parameter Store (SecureString); `.env` for local development | Code, Git, logs, URLs |
-| Databricks access token | Bridge | GitHub Actions secret, with an expiry date and a renewal reminder | Code, Git |
-| AWS access for the bridge | Bridge | No stored keys: GitHub Actions assumes an AWS role via OIDC (short-lived credentials) | Anywhere |
+| Databricks access token | Bridge Lambda | AWS SSM Parameter Store (SecureString); a token used by the bridge only, with a 90-day lifetime and a renewal reminder | Code, Git, Lambda environment variables, logs |
+| AWS access for the bridge | Bridge Lambda | No stored keys: the function runs with its IAM execution role (temporary credentials supplied by Lambda) | Anywhere |
 
 ### 6.2 Least privilege (NFR-08)
 | Identity | Allowed | Nothing else |
 |---|---|---|
 | Poller's IAM role | Write to `raw/` in the bucket; read its one SSM parameter | No read, no delete |
-| Bridge's IAM role | List and read `raw/` | No write, no delete |
+| Bridge's IAM role | List and read `raw/`; read its one SSM parameter; write its own log group | No write, no delete in S3 |
 | Databricks GitHub credential | Selected repositories only | No access to other repositories |
 | Developer laptops | One SSH key per machine | Keys never copied between machines |
 
@@ -188,8 +190,9 @@ the previous service day's data is complete only after ~06:00.
 | D4 | Processing mode | Structured Streaming with the `availableNow` trigger, run on a schedule | Continuously running stream; plain batch jobs | Keeps streaming's guarantees (each file processed exactly once via checkpoints) at batch cost; a continuous stream would exhaust the daily compute quota (C-04) | ADR-0004 |
 | D5 | Stop-arrival computation | Provisional hourly (last 3 h) + final nightly recompute | Nightly only; hourly only | Nightly only makes predictions a day stale (AQ-01); hourly only would freeze incomplete data. Provisional + final gives freshness and completeness | ADR-0005 |
 | D6 | Model serving | Hourly batch scoring into a Delta table | Real-time model-serving endpoint | Data arrives hourly, so an endpoint adds complexity without fresher answers; Free Edition limits serving endpoints | ADR-0006 |
-| D7 | Bridge authentication to AWS | OIDC: short-lived credentials per run | Long-lived AWS access keys stored as GitHub secrets | Nothing long-lived to leak; recommended by AWS and GitHub; free | ADR-0007 |
+| D7 | Bridge authentication to AWS | OIDC: short-lived credentials per run | Long-lived AWS access keys stored as GitHub secrets | Nothing long-lived to leak; recommended by AWS and GitHub; free. **Superseded by D9** | ADR-0007 |
 | D8 | Trip matching | Verify the feed's route against its shape; headway regularity as the primary metric; on-time performance only for journeys matching exactly one scheduled trip | Trust the feed's trip and route IDs; full GPS map-matching | Discovery showed the feed's IDs cannot identify journeys (F1, F15, F16); full map-matching is too complex and compute-heavy for the zero-cost budget | ADR-0008 |
+| D9 | Where the bridge runs | AWS Lambda on an hourly EventBridge schedule, with an IAM execution role | GitHub Actions cron with OIDC (D7); EventBridge triggering the GitHub workflow through GitHub's API; a Databricks job reading S3 | GitHub skipped most scheduled runs; Lambda runs on time, on the same platform as the poller, with no credentials shared between systems; Free Edition cannot read S3 (C-03) | ADR-0009 |
 
 ## 8. Open questions
 
@@ -197,7 +200,7 @@ the previous service day's data is complete only after ~06:00.
 |---|---|---|---|
 | AQ-01 | Hourly predictions need current delays, but gold stop arrivals are built nightly. How do predictions get fresh delays? | FR-34 cannot be met if current delays are a day old | Resolved: provisional stop arrivals hourly (last 3 h), final recompute nightly replaces them (§4) |
 | AQ-02 | Do the measured volumes (§3.4) stay within AWS free transfer and Free plan credits for the whole project? | The USD 0 promise (M8) | Open: verify prices in the AWS pricing calculator and watch the AWS budget alert during the first month |
-| AQ-03 | Are GitHub's scheduled runs frequent enough for silver freshness (M2)? On the first night only 2 of about 10 hourly runs happened | M2 (90 min or less) | Open: measure gaps between bridge runs for a week; if needed, trigger the workflow from AWS EventBridge through GitHub's API |
+| AQ-03 | Are GitHub's scheduled runs frequent enough for silver freshness (M2)? On the first night only 2 of about 10 hourly runs happened | M2 (90 min or less) | Resolved: no. The bridge moved to AWS Lambda on EventBridge Scheduler (ADR-0009); the first scheduled run started on time on 2026-12-28 at 15:07 IST |
 
 ## Change log
 
@@ -206,3 +209,4 @@ the previous service day's data is complete only after ~06:00.
 | v0.1 | 2026-12-21 | First draft |
 | v1.0 | 2026-12-25 | Updated from live-feed discovery (PR #10) and ADR-0008: poller retry within the minute; bridge copies only new files; gold verifies routes and builds headway marts; measured volumes and cost (§3.4); new failure rows; D8; AQ-02 |
 | v1.1 | 2026-12-28 | Bridge runs three times an hour with a 26-hour lookback (GitHub skipped most hourly runs on the first night); AQ-03 |
+| v1.2 | 2026-12-28 | Bridge moved from GitHub Actions to AWS Lambda on an hourly EventBridge schedule (ADR-0009, supersedes ADR-0007): diagram, components, latency, cost, schedules, failure handling, secrets, least privilege, D9; AQ-03 resolved |

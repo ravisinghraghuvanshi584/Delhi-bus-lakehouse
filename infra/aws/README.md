@@ -1,7 +1,7 @@
 # AWS ingestion: position poller and bridge
 
-Record of the AWS resources behind the position poller (document 02, §2; ADR-0003), created in the console
-on 2026-12-27. Region: **Asia Pacific (Mumbai) `ap-south-1`**. Every resource is tagged `project = delhi-bus-lakehouse`.
+Record of the AWS resources behind the position poller (document 02, §2; ADR-0003) and the bridge (ADR-0009),
+created in the console on 2026-12-27 and 2026-12-28. Region: **Asia Pacific (Mumbai) `ap-south-1`**. Every resource is tagged `project = delhi-bus-lakehouse`.
 No account IDs, ARNs with account numbers, or secrets are stored in this repository.
 
 ## Resources
@@ -24,20 +24,36 @@ No account IDs, ARNs with account numbers, or secrets are stored in this reposit
 
 ## Bridge (S3 to Databricks)
 
-Created 2026-12-27. Code: [`ingestion/bridge/s3_to_volume.py`](../../ingestion/bridge/s3_to_volume.py), run three times an hour (:07, :27, :47) by
-[`.github/workflows/bridge.yml`](../../.github/workflows/bridge.yml).
+Created 2026-12-28 (ADR-0009, which replaced the GitHub Actions bridge of ADR-0007). Code:
+[`ingestion/bridge/lambda_function.py`](../../ingestion/bridge/lambda_function.py) (handler),
+[`s3_to_volume.py`](../../ingestion/bridge/s3_to_volume.py) (copy logic) and
+[`databricks_files.py`](../../ingestion/bridge/databricks_files.py) (standard-library Files API client).
 
 | Resource | Name | Key settings | Why |
 |---|---|---|---|
-| IAM OIDC identity provider | `token.actions.githubusercontent.com` | Audience `sts.amazonaws.com`; trusted identity propagation off | Lets GitHub Actions get temporary AWS credentials without stored keys (ADR-0007) |
-| IAM policy | `delhi-bus-bridge-policy` | [`bridge-policy.json`](bridge-policy.json): list and read `raw/` only | The bridge never writes or deletes in S3 (document 02, §6.2) |
-| IAM role | `delhi-bus-bridge-role` | Web identity; trust condition (StringEquals) `sub = repo:ravisinghraghuvanshi584@251437455/Delhi-bus-lakehouse@1497371695:ref:refs/heads/main` (GitHub's ID-based subject; the console's name-only format was denied) | Only reviewed workflow code on `main` can assume it |
-| GitHub ruleset | `protect-main` | Pull request required; no force pushes; no deletion | Makes "code on main is reviewed" a rule, not a habit |
-| GitHub secrets | `AWS_ROLE_ARN`, `DATABRICKS_HOST`, `DATABRICKS_TOKEN` | Token comment `github-actions-bridge`, lifetime 90 days (created 2026-12-27) | Account number and token stay out of the public repo |
+| SSM parameter | `/delhi-bus/databricks-token` | SecureString, `alias/aws/ssm`, standard tier; token comment `lambda-bridge`, 90 days, expires 2027-03-28 | Used by the bridge only; rotating it is a data change, not a deployment |
+| CloudWatch log group | `/aws/lambda/delhi-bus-bridge` | Retention 14 days; created before the function | The role cannot create log groups, so retention can never fall back to "never expire" |
+| IAM policy | `delhi-bus-bridge-lambda-policy` | [`bridge-lambda-policy.json`](bridge-lambda-policy.json): `s3:ListBucket` limited to `raw/*`, `s3:GetObject` on `raw/*`, `ssm:GetParameter` on one parameter, own log group only | The bridge never writes or deletes in S3 (document 02, §6.2) |
+| IAM role | `delhi-bus-bridge-lambda-role` | Trusted by Lambda only; the policy above, nothing else (no `AWSLambdaBasicExecutionRole`) | Temporary credentials, no access keys |
+| Lambda function | `delhi-bus-bridge` | Python 3.12, arm64, 256 MB, timeout 10 min, async retries 0; description records the deployed commit | The next hourly run, with its 26-hour lookback, is the retry |
+| Lambda environment | `BUCKET`, `VOLUME_ROOT`, `DATABRICKS_HOST`, `TOKEN_PARAM`, `LOOKBACK_HOURS` (26); optional `COPY_WORKERS` (default 8) | Configuration only; the token is never an environment variable | Same code everywhere; only configuration changes |
+| EventBridge schedule | `delhi-bus-bridge-hourly` | `cron(7 * * * ? *)`, Asia/Kolkata; flexible time window off; retries off; payload `{}`; its own role, allowed to invoke this function only | Runs on time, unlike GitHub's scheduler |
+| CloudWatch alarm | `delhi-bus-bridge-no-invocations` | Invocations, Sum, 1 h, < 1 for 2 of 2, missing data = breaching | Schedule stopped: silence becomes an alarm |
+| CloudWatch alarm | `delhi-bus-bridge-errors` | Errors, Sum, 1 h, ≥ 1 for 2 of 2, missing data = not breaching | Two failed hours in a row means a persistent cause (token, IAM, Databricks); one transient failure heals at the next run |
 
-The bridge looks back 26 hours, copies only files missing from `/Volumes/transit/raw/landing/<source>/dt=YYYY-MM-DD/`,
-and re-copies a file whose size differs from S3 (a damaged earlier copy). A manual run with a larger `lookback_hours`
-(up to 336) backfills after an outage. A failed run fails the workflow, and GitHub emails the repo owner.
+Each run looks back 26 hours, copies files missing from `/Volumes/transit/raw/landing/<source>/dt=YYYY-MM-DD/`, up to
+8 at a time, and re-copies a file whose size differs from S3 (a damaged earlier copy). It stops starting copies a minute
+before its timeout and reports the rest as `deferred`; the next run continues. Each run logs one JSON summary line:
+
+```
+{"lookback_hours": 26.0, "listed": 2412, "present": 2348, "copied": 64, "repaired": 0, "deferred": 0, "failed": 0}
+```
+
+**Backfill after an outage:** invoke the function asynchronously from the console **Test** tab with
+`{"lookback_hours": N}` (1 to 336). About 2,000 files fit in one run; repeat until `deferred` is 0.
+
+**Measured (2026-12-28):** an hourly run copying a full hour of files (120) takes about 35 s and 115 MB of memory; copying runs at about 0.25 s a file
+with 8 workers, against 1.7 s one at a time.
 
 ## What the poller writes
 
@@ -51,24 +67,29 @@ bronze, where the parser can be fixed and data reprocessed.
 
 ## Changing the code
 
-1. Edit `ingestion/lambda/lambda_function.py` and run `python tests/test_lambda_poller.py` (needs `requirements-dev.txt`).
-2. Merge through a pull request.
-3. Paste the merged file into the Lambda console and **Deploy**, so the deployed code always matches `main`.
-4. Run the `manual` test event once and check the two new S3 objects.
+The poller and the bridge are deployed the same way:
+
+1. Edit the code and run its tests: `python tests/test_lambda_poller.py` for the poller; `python tests/test_bridge.py`,
+   `python tests/test_databricks_files.py` and `python tests/test_bridge_lambda.py` for the bridge (needs `requirements-dev.txt`).
+2. Merge through a pull request (`main` is protected by the GitHub ruleset `protect-main`: pull request required,
+   no force pushes, no deletion).
+3. Paste the merged files into the Lambda console (poller: `lambda_function.py`; bridge: `lambda_function.py`,
+   `s3_to_volume.py`, `databricks_files.py`) and **Deploy**, so the deployed code always matches `main`.
+   Record the commit in the function's description.
+4. Poller: run the `manual` test event once and check the two new S3 objects. Bridge: invoke `lookback-3h`
+   asynchronously and check the summary line (`failed` 0).
 
 ## Known gaps
 
 - **Alarm test:** CloudShell was unavailable (account verification), so the alarms could not be forced into ALARM
-  with `aws cloudwatch set-alarm-state`. The SNS email path was tested by publishing a message. Force-test both
+  with `aws cloudwatch set-alarm-state`. The SNS email path was tested by publishing a message. Force-test all four
   alarms once CloudShell works.
 - **Partial failures** (some polls failing, not most) do not trigger an alarm; they are caught next day by DQ-01.
 - **Free plan ends 2027-02-10.** Decide by 2027-02-01 whether to stop collecting or upgrade (document 01, C-02).
-- **Databricks token expires 90 days after 2026-12-27** (about 2027-03-27): renew it and update `DATABRICKS_TOKEN`.
-- **GitHub delays and skips scheduled runs.** On the first night (2026-12-27/28) only 2 of about 10 hourly runs
-  happened, about 4 hours apart. The bridge therefore runs three times an hour and looks back 26 hours, so skipped
-  runs cost freshness but never data. If freshness (M2) suffers, trigger the workflow from AWS instead (document 02, AQ-03).
-- **GitHub disables scheduled workflows** in public repositories after 60 days without repository activity; re-enable
-  the workflow if that happens.
+- **Databricks token `lambda-bridge` expires 2027-03-28:** create a new token, update the SSM parameter, then revoke
+  the old token. No redeploy is needed: on a 401 the function re-reads the parameter.
+- **Manual deployment:** code is pasted into the console, so it can drift from `main`. Check the function description
+  against the latest commit that changed `ingestion/`.
 - **Overwritten volume files:** if the bridge repairs a damaged copy, Auto Loader does not reprocess it by default;
   reprocess that file manually.
 - **Inactive NHTSA credentials:** the access key of `nhtsa-pipeline-service` was deactivated on 2026-12-25; delete the

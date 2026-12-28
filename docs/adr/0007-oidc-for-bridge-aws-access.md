@@ -1,6 +1,6 @@
 # ADR-0007: Authenticate the bridge to AWS with OIDC instead of stored keys
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0009](0009-bridge-on-aws-lambda.md) on 2026-12-28
 - **Date:** 2026-12-21
 - **Related:** [02 · Architecture §6](../design/02_architecture.md), NFR-07, NFR-08
 
