@@ -4,8 +4,8 @@
 |---|---|
 | **Project** | Delhi Bus Reliability Lakehouse |
 | **Author** | Ravi Singh Raghuvanshi |
-| **Status** | v1.0 |
-| **Last updated** | 2026-12-25 |
+| **Status** | v1.1 |
+| **Last updated** | 2026-12-28 |
 | **Related** | [01 · Problem & Requirements](01_problem_and_requirements.md), [ADR-0008](../adr/0008-trip-matching-strategy.md), [Live-feed discovery notebook](../../notebooks/00_rt_feed_discovery.ipynb) |
 
 ## 1. Overview
@@ -35,7 +35,7 @@ flowchart LR
     LB["Lambda pollers<br/>positions: every 1 min<br/>timetable: daily · weather: hourly"]
     S3[("S3 raw/<br/>14-day transit buffer")]
   end
-  GH["GitHub Actions bridge<br/>hourly, new files only"]
+  GH["GitHub Actions bridge<br/>every 20 min, new files only"]
   subgraph DBX["Databricks Free Edition · catalog: transit"]
     VOL[("Volumes<br/>permanent raw archive")]
     BR["bronze<br/>parsed, 1:1 with raw"]
@@ -68,7 +68,7 @@ flowchart LR
 | Position poller | Fetch the vehicle-positions feed every 60 s with one quick retry within the same minute for connection errors and timeouts, write each snapshot unchanged plus a poll log entry | AWS Lambda (Python) on an EventBridge schedule; prototyped as `ingestion/poll_local.py` | Databricks Free Edition cannot call external APIs (C-03); Lambda requests are always free (C-01). FR-01, FR-02, F12 |
 | Timetable and weather fetchers | Check daily for a new GTFS ZIP (by hash); fetch hourly weather | AWS Lambda (Python) | FR-03, FR-04; same reason as above |
 | Raw buffer | Hold raw files until they are copied into Databricks | Amazon S3, 14-day lifecycle rule | Lambda needs a landing place; Databricks cannot receive files directly (C-03). NFR-04 |
-| Bridge | Every hour, look at the last 3 hours of raw files in S3 and copy only those not yet in the volume | GitHub Actions + Databricks CLI | Free Edition cannot read S3 (C-03); free on a public repo (C-01). Copying only new files keeps transfer out of AWS at about 20 GB a month (§3.4) |
+| Bridge | Three times an hour, look at the last 26 hours of raw files in S3 and copy only those not yet in the volume | GitHub Actions + Databricks CLI | Free Edition cannot read S3 (C-03); free on a public repo (C-01). Copying only new files keeps transfer out of AWS at about 20 GB a month (§3.4) |
 | Raw archive | Permanent, immutable copy of every source file | Unity Catalog volumes (`transit.raw.*`) | Enables full recomputation of any date (FR-10, FR-11, NFR-05) |
 | Bronze layer | Parse raw files into tables, 1:1 with raw, with source-file and ingestion-time metadata | Auto Loader + PySpark → Delta | Replayable parsing, separate from cleaning (FR-05) |
 | Reference layer | Keep every timetable version with its validity dates, including stops and shapes | PySpark + Delta MERGE (SCD Type 2) | Join each service date to the timetable valid then (FR-13); shapes are needed for route verification |
@@ -88,7 +88,7 @@ flowchart LR
 |---|---|---|---|---|
 | 1 | Published | Delhi GTFS-Realtime API | – | 0 |
 | 2 | Fetched and saved as a raw file | Position poller → S3 `raw/` | ≤ 1 min (polls every 60 s) | ~1 min |
-| 3 | Waiting for the bridge | S3 | ≤ 60 min (bridge runs hourly) | ~61 min |
+| 3 | Waiting for the bridge | S3 | ≤ 60 min (bridge scheduled every 20 min; GitHub can delay or skip runs, AQ-03) | ~61 min |
 | 4 | Copied into Databricks | Bridge → `transit.raw.landing` volume | ~1–2 min | ~63 min |
 | 5 | Parsed and cleaned | Hourly job: bronze → silver | ~10–20 min | **~80–90 min (silver, M2)** |
 | 6 | Arrivals and reliability marts built | Nightly job → gold | until the nightly run | **≤ ~24 h (gold)** |
@@ -130,7 +130,7 @@ so a slow run never overlaps the next. Every task retries up to 3 times before t
 | Position poller (AWS) | Every 1 min | Fetch (one retry within the minute) → save raw file → write poll log | FR-01, FR-02 |
 | Weather fetcher (AWS) | Hourly at :05 | Fetch Delhi weather → save raw file | FR-04 |
 | Timetable fetcher (AWS) | Daily at 05:00 | Download GTFS ZIP → compare hash → save only if changed | FR-03 |
-| Bridge (GitHub Actions) | Hourly at :07 | List the last 3 hours of raw files in S3 → copy those not yet in the volume | C-03; looking back 3 hours catches late files without re-copying |
+| Bridge (GitHub Actions) | Three times an hour (:07, :27, :47) | List the last 26 hours of raw files in S3 → copy those not yet in the volume | C-03; GitHub delays and skips scheduled runs, so frequent runs plus a 26-hour lookback stop skipped runs from losing data |
 | hourly_pipeline (Databricks) | Hourly at :20 | bronze → silver → provisional verified stop arrivals (last 3 h) → score predictions → hourly DQ checks | Fresh current delays for hourly predictions (resolves AQ-01) |
 | nightly_pipeline (Databricks) | Daily at 06:30 | refresh timetable version (if new) → final verified stop arrivals and journey matching for the previous service date (replace provisional) → gold marts (headway, bunching, segments, on-time) → compare yesterday's predictions with actuals → daily DQ checks → table maintenance | Runs after the service day has fully ended (see below) |
 | weekly_retrain (Databricks) | Sundays at 07:30 | build features → train → evaluate vs champion → register if better | M7; promotes only better models |
@@ -197,6 +197,7 @@ the previous service day's data is complete only after ~06:00.
 |---|---|---|---|
 | AQ-01 | Hourly predictions need current delays, but gold stop arrivals are built nightly. How do predictions get fresh delays? | FR-34 cannot be met if current delays are a day old | Resolved: provisional stop arrivals hourly (last 3 h), final recompute nightly replaces them (§4) |
 | AQ-02 | Do the measured volumes (§3.4) stay within AWS free transfer and Free plan credits for the whole project? | The USD 0 promise (M8) | Open: verify prices in the AWS pricing calculator and watch the AWS budget alert during the first month |
+| AQ-03 | Are GitHub's scheduled runs frequent enough for silver freshness (M2)? On the first night only 2 of about 10 hourly runs happened | M2 (90 min or less) | Open: measure gaps between bridge runs for a week; if needed, trigger the workflow from AWS EventBridge through GitHub's API |
 
 ## Change log
 
@@ -204,3 +205,4 @@ the previous service day's data is complete only after ~06:00.
 |---|---|---|
 | v0.1 | 2026-12-21 | First draft |
 | v1.0 | 2026-12-25 | Updated from live-feed discovery (PR #10) and ADR-0008: poller retry within the minute; bridge copies only new files; gold verifies routes and builds headway marts; measured volumes and cost (§3.4); new failure rows; D8; AQ-02 |
+| v1.1 | 2026-12-28 | Bridge runs three times an hour with a 26-hour lookback (GitHub skipped most hourly runs on the first night); AQ-03 |

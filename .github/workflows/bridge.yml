@@ -1,16 +1,17 @@
 name: bridge-s3-to-volume
 
-# Copies new raw files from S3 into the Databricks volume every hour (document 02, §4).
+# Copies new raw files from S3 into the Databricks volume (document 02, §4).
+# GitHub may delay or skip scheduled runs, so it runs three times an hour with a 26-hour lookback.
 # AWS access: OIDC role restricted to this repo on main (ADR-0007). No stored AWS keys.
 on:
   schedule:
-    - cron: "7 * * * *"            # every hour at :07 (UTC minutes = IST minutes)
+    - cron: "7,27,47 * * * *"      # three times an hour (UTC minutes = IST minutes)
   workflow_dispatch:
     inputs:
       lookback_hours:
         description: "Hours to look back (1 to 336). Use more to backfill after an outage."
         required: false
-        default: "3"
+        default: "26"
 
 permissions:
   id-token: write                  # lets the job request a GitHub OIDC token for AWS
@@ -45,5 +46,5 @@ jobs:
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-          LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours || '3' }}
+          LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours || '26' }}
         run: python ingestion/bridge/s3_to_volume.py

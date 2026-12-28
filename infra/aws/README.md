@@ -24,7 +24,7 @@ No account IDs, ARNs with account numbers, or secrets are stored in this reposit
 
 ## Bridge (S3 to Databricks)
 
-Created 2026-12-27. Code: [`ingestion/bridge/s3_to_volume.py`](../../ingestion/bridge/s3_to_volume.py), run hourly at :07 by
+Created 2026-12-27. Code: [`ingestion/bridge/s3_to_volume.py`](../../ingestion/bridge/s3_to_volume.py), run three times an hour (:07, :27, :47) by
 [`.github/workflows/bridge.yml`](../../.github/workflows/bridge.yml).
 
 | Resource | Name | Key settings | Why |
@@ -35,7 +35,7 @@ Created 2026-12-27. Code: [`ingestion/bridge/s3_to_volume.py`](../../ingestion/b
 | GitHub ruleset | `protect-main` | Pull request required; no force pushes; no deletion | Makes "code on main is reviewed" a rule, not a habit |
 | GitHub secrets | `AWS_ROLE_ARN`, `DATABRICKS_HOST`, `DATABRICKS_TOKEN` | Token comment `github-actions-bridge`, lifetime 90 days (created 2026-12-27) | Account number and token stay out of the public repo |
 
-The bridge looks back 3 hours, copies only files missing from `/Volumes/transit/raw/landing/<source>/dt=YYYY-MM-DD/`,
+The bridge looks back 26 hours, copies only files missing from `/Volumes/transit/raw/landing/<source>/dt=YYYY-MM-DD/`,
 and re-copies a file whose size differs from S3 (a damaged earlier copy). A manual run with a larger `lookback_hours`
 (up to 336) backfills after an outage. A failed run fails the workflow, and GitHub emails the repo owner.
 
@@ -64,6 +64,9 @@ bronze, where the parser can be fixed and data reprocessed.
 - **Partial failures** (some polls failing, not most) do not trigger an alarm; they are caught next day by DQ-01.
 - **Free plan ends 2027-02-10.** Decide by 2027-02-01 whether to stop collecting or upgrade (document 01, C-02).
 - **Databricks token expires 90 days after 2026-12-27** (about 2027-03-27): renew it and update `DATABRICKS_TOKEN`.
+- **GitHub delays and skips scheduled runs.** On the first night (2026-12-27/28) only 2 of about 10 hourly runs
+  happened, about 4 hours apart. The bridge therefore runs three times an hour and looks back 26 hours, so skipped
+  runs cost freshness but never data. If freshness (M2) suffers, trigger the workflow from AWS instead (document 02, AQ-03).
 - **GitHub disables scheduled workflows** in public repositories after 60 days without repository activity; re-enable
   the workflow if that happens.
 - **Overwritten volume files:** if the bridge repairs a damaged copy, Auto Loader does not reprocess it by default;

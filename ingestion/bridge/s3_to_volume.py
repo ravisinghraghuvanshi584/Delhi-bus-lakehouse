@@ -1,7 +1,7 @@
 """Bridge: copy new raw files from S3 into the Databricks raw volume.
 
-Runs hourly in GitHub Actions (.github/workflows/bridge.yml). Looks back LOOKBACK_HOURS
-(default 3) and copies only files that are missing from the volume, or whose size differs
+Runs three times an hour in GitHub Actions (.github/workflows/bridge.yml). Looks back LOOKBACK_HOURS
+(default 26) and copies only files that are missing from the volume, or whose size differs
 (a damaged earlier copy). The overlap catches late files and recovers missed runs; skipping
 existing files keeps it idempotent. Never deletes anything: S3 retention is a lifecycle rule.
 
@@ -91,7 +91,7 @@ def main():
             sys.exit(f"{var} is not set")
     bucket = os.environ.get("BUCKET", "delhi-bus-raw-ravisingh")
     volume_root = os.environ.get("VOLUME_ROOT", "/Volumes/transit/raw/landing").rstrip("/")
-    lookback = float(os.environ.get("LOOKBACK_HOURS") or 3)
+    lookback = float(os.environ.get("LOOKBACK_HOURS") or 26)
     if not 1 <= lookback <= 14 * 24:
         sys.exit("LOOKBACK_HOURS must be between 1 and 336 (S3 keeps 14 days)")
     sources = [s.strip() for s in os.environ.get("SOURCES", DEFAULT_SOURCES).split(",") if s.strip()]
